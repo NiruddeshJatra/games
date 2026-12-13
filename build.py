@@ -32,9 +32,20 @@ GAMES = {
         "exe": "TicTacToe",
         "size": (600, 800),
         "icon": "tictactoe.chalk:icon",
-        "page": "#4e321b",              # wood, like the frame around the board
+        "page": "#141c19",              # the dark room around the blackboard (no wood)
         "note": ("#25332e", "#ece9de"),  # the "click to start" note: slate and chalk
         "leave_out": ["images", "sounds", "tests", "tic_tac_toe.py", "icon.ico", "*.lnk"],
+    },
+    "dots-and-boxes": {
+        "folder": "Connecting-Dots",
+        "title": "Dots & Boxes",
+        "exe": "DotsAndBoxes",
+        "size": (600, 800),
+        "icon": "dots.paper:icon",
+        "page": "#282e3a",              # the desk around the notebook page
+        "note": ("#f8f6ee", "#262c46"),  # the "click to start" note: paper and pen
+        "leave_out": ["Connecting Dots.py", "Connecting Dots.spec", "game", "get-pip.py", "icons", "sound",
+                      "tests", "venv_connecting_dots", "requirements.txt", "README.md", "icon.ico", "*.lnk"],
     },
 }
 

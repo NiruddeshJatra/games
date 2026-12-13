@@ -162,22 +162,41 @@ config = {
 }
 
 function show_infobox() {
+    // the box centres itself in CSS, so it stays centred while its words change
     infobox.style.display = "block";
-
-    // Measure box
-    const w = infobox.offsetWidth;
-    const h = infobox.offsetHeight;
-
-    // Center in viewport
-    const left = (window.innerWidth - w) / 2;
-    const top = (window.innerHeight - h) / 2;
-
-    infobox.style.left = left + "px";
-    infobox.style.top = top + "px";
 }
+
+// The first visit downloads Python and pygame (about 10 MB) before the game
+// can start. Say so, with a moving bar and the seconds counting, so nobody
+// thinks the page is stuck.
+const LOADER_STEPS = [
+    [0, "Downloading the game engine (Python + pygame)..."],
+    [10, "Still downloading the engine. A slow connection can take a minute."],
+    [25, "Unpacking the engine and the game..."],
+    [45, "Almost there. Thanks for waiting!"],
+];
+const loader_start = Date.now();
+const loader_timer = setInterval(function () {
+    const clock = document.getElementById("ld-time");
+    if (!clock || infobox.style.display === "none") { clearInterval(loader_timer); return; }   // the game took over
+    const secs = Math.floor((Date.now() - loader_start) / 1000);
+    clock.innerText = secs + " s";
+    let words = LOADER_STEPS[0][1];
+    for (const [at, line] of LOADER_STEPS) { if (secs >= at) words = line; }
+    document.getElementById("ld-step").innerText = words;
+    const status = document.getElementById("status");
+    const detail = status && status.innerText && /\d/.test(status.innerText) ? status.innerText : "";
+    document.getElementById("ld-detail").innerText = detail;
+}, 250);
 
 </script>
 
+    <script>
+    // The game's files sit next to this page, so the address must end in "/".
+    if (!location.pathname.endsWith("/") && !location.pathname.endsWith(".html")) {
+        location.replace(location.pathname + "/" + location.search + location.hash);
+    }
+    </script>
     <title>{{cookiecutter.title}}</title>
     <meta charset="UTF-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
@@ -206,16 +225,39 @@ function show_infobox() {
 
         #infobox {
             position: fixed; /* center relative to viewport */
+            left: 50%;
+            top: 50%;
+            width: min(380px, 84vw);
+            box-sizing: border-box;
+            text-align: center;
             background: #ffe97d;
             color: #2b2b30;
             font: 22px "Segoe Print", "Comic Sans MS", cursive;
             padding: 18px 30px;
             border-radius: 6px;
             box-shadow: 4px 5px 0 rgba(0, 0, 0, .14);
-            transform: rotate(-2deg);
+            transform: translate(-50%, -50%) rotate(-2deg);
  /*           display: none; */
             z-index: 999999;
         }
+        #loader { font: 16px system-ui, "Segoe UI", sans-serif; line-height: 1.4; }
+        #loader .ld-title { font-size: 24px; font-weight: bold; margin-bottom: 12px; }
+        #loader .ld-bar {
+            position: relative; height: 10px; border-radius: 5px; overflow: hidden;
+            margin: 0 auto 12px; width: 100%;
+            background: color-mix(in srgb, currentColor 18%, transparent);
+        }
+        #loader .ld-bar span {
+            position: absolute; top: 0; bottom: 0; width: 35%; border-radius: 5px;
+            background: currentColor; animation: ld-slide 1.4s ease-in-out infinite;
+        }
+        @keyframes ld-slide { from { left: -35%; } to { left: 100%; } }
+        #loader .ld-step { font-weight: 600; min-height: 2.8em; }
+        #loader .ld-small { font-size: 13px; opacity: .75; margin-top: 4px; }
+        #loader .ld-dots span { animation: ld-blink 1.2s infinite; }
+        #loader .ld-dots span:nth-child(2) { animation-delay: .2s; }
+        #loader .ld-dots span:nth-child(3) { animation-delay: .4s; }
+        @keyframes ld-blink { 0%, 100% { opacity: .2; } 50% { opacity: 1; } }
         div.emscripten { text-align: center; }
         div.emscripten_border { border: 1px solid black; }
         div.thick_border { border: 4px solid black; }
@@ -315,7 +357,13 @@ height="{{cookiecutter.height}}px"
     oncontextmenu="event.preventDefault()" tabindex=1 hidden>
     </canvas>
 
-    <div id="infobox">Getting the pens out...</div>
+    <div id="infobox"><div id="loader">
+        <div class="ld-title">Loading {{cookiecutter.title}}<span class="ld-dots"><span>.</span><span>.</span><span>.</span></span></div>
+        <div class="ld-bar"><span></span></div>
+        <div class="ld-step" id="ld-step">Downloading the game engine (Python + pygame)...</div>
+        <div class="ld-small">First visit only: about 10 MB. Your browser keeps it, so next time starts fast.</div>
+        <div class="ld-small"><span id="ld-time">0 s</span> <span id="ld-detail"></span></div>
+    </div></div>
 
     <div id=html></div>
 

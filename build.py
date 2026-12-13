@@ -47,6 +47,27 @@ GAMES = {
         "leave_out": ["Connecting Dots.py", "Connecting Dots.spec", "game", "get-pip.py", "icons", "sound",
                       "tests", "venv_connecting_dots", "requirements.txt", "README.md", "icon.ico", "*.lnk"],
     },
+    "guess-the-number": {
+        "folder": "Guess-The-Number",
+        "title": "Guess the Number",
+        "exe": "GuessTheNumber",
+        "size": (600, 800),
+        "icon": "safe.look:icon",
+        "page": "#0e1115",              # the dark wall around the steel door
+        "note": ("#1c2128", "#d4ac58"),  # the "click to start" note: steel and brass
+        "leave_out": ["Guess_The_Number.py", "game", "Icons", "sound", "tests", "README.md", "icon.ico", "*.lnk"],
+    },
+    "snake": {
+        "folder": "Snake-Game",
+        "title": "Snake",
+        "exe": "Snake",
+        "size": (600, 800),
+        "icon": "lcd.look:icon",
+        "page": "#12161c",              # the phone around the LCD
+        "note": ("#acc67e", "#222e1a"),  # the "click to start" note: LCD green and pixels
+        "leave_out": ["Snake.py", "Snake.spec", "game", "high_score.pkl", "icons", "sound", "tests",
+                      "README.md", "icon.ico", "*.lnk"],
+    },
 }
 
 # what the shared template uses, swapped for each game's own colours
@@ -99,7 +120,8 @@ def build_exe(name):
         copy = prepare(name, temp)
         Image.open(copy / "icon.png").save(copy / "icon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
         subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
-                        "--name", game["exe"], "--icon", str(copy / "icon.ico"), "--add-data", f"{copy / 'fonts'};fonts",
+                        "--name", game["exe"], "--icon", str(copy / "icon.ico"),
+                        *(["--add-data", f"{copy / 'fonts'};fonts"] if (copy / "fonts").is_dir() else []),
                         "--distpath", str(HERE / "desktop"), "--workpath", str(Path(temp) / "work"),
                         "--specpath", str(Path(temp) / "spec"), "main.py"],
                        cwd=copy, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

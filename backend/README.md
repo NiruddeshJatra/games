@@ -4,8 +4,8 @@ Shared accounts, ratings, leaderboards and online matches for the
 niruddeshjatra games. It lives in the **ArcZero** Supabase project
 (`ntcwsxuzstbplroxswsr`), next to ArcZero's own `scores` table.
 
-Run the `.sql` files in order in the Supabase SQL editor (all applied to
-the live project on 2026-12-13).
+Run the `.sql` files in order in the Supabase SQL editor (0001-0005 applied
+to the live project on 2026-12-13, 0006 on 2026-12-14).
 
 How it works:
 
@@ -27,6 +27,16 @@ How it works:
   once two people are seated (a quick match must wait 30 s first).
 - Adding a turn-based game means adding its rules to `games_initial_state`,
   `games_apply` and a computer player.
+- Guess the Number (0006): the secret is kept in `matches.state` and
+  `games_view` leaves it out. Guesses narrow the range for everyone; a hit
+  wins the round and a new secret is picked; first to 3 rounds wins.
+- Snake (0006) is real time, so the server does not run it. The host (the
+  first person still in, by join time; `games_view` says `host: true`)
+  runs the board on their device and sends it to the others over Supabase
+  Realtime broadcast on channel `snake-<match id>`; the others send their
+  turns there. The host reports the winner with `games_snake_end`. The
+  server still knocks out a player not seen for 15 s, and the next person
+  becomes host.
 - Functions that change a match lock its `matches` row before its seats
   (0004), so two calls on one match never deadlock.
 - `matches_v1` holds the games played before 0003 (two seats only); nothing
@@ -35,4 +45,5 @@ How it works:
 Client API: `games_signup`, `games_login`, `games_logout`, `games_me`,
 `games_profile`, `games_leaderboard`, `games_quick_match` (with seats),
 `games_create_room` (with seats), `games_join_room`, `games_start_now`,
-`games_poll`, `games_move`, `games_leave`, `games_rematch`.
+`games_poll`, `games_move`, `games_leave`, `games_rematch`,
+`games_snake_end`.

@@ -123,3 +123,41 @@ Order now: Tic Tac Toe 2-4 players (built; online checked with 3 desktop
 clients and with 2 browsers + 1 player in a 4x4 room) → Snake → Dots & Boxes →
 Guess the Number (each 2-4 players) → ArcZero on shared accounts + its app
 files → the /games page → APKs.
+
+## Update: the other three games, 2-4 players (2026-12-13, approved)
+
+Owner picked option A for Snake online and approved the rest as proposed.
+
+- **Order:** Dots & Boxes → Guess the Number → Snake (turn-based games first:
+  they reuse the server as it is; Snake is the risky one).
+- **Every game:** rebuilt like Tic Tac Toe (own package, `main.py`, desktop +
+  web from one codebase), menu with vs Computer and Play Online, 2/3/4
+  players, shared accounts, ratings, quick match, room codes, "start now",
+  out-rules and rematch exactly as in Tic Tac Toe.
+- **Dots & Boxes:** graph-paper notebook look. 2 players 4x4 boxes, 3 players
+  5x5, 4 players 6x6. Inks blue, red, green, purple in turn order. Finishing a
+  box gives another turn; most boxes wins; a tie for most is a draw. Out
+  players' lines and boxes stay, and they cannot win. Bots: easy random (takes
+  a box half the time), medium takes boxes and avoids giving them, hard also
+  counts chains at the end and gives away the shortest one. Server bot plays
+  medium.
+- **Guess the Number:** brass safe dial. The safe hides 1-100 (the server
+  picks it online and never sends it until the round ends). Players take
+  turns; every guess must be inside the range still open; everyone sees
+  higher/lower; whoever cracks it wins the round; first to 3 rounds wins the
+  match; 45 s per guess; the starter rotates each round. Bots: easy guesses
+  anywhere in range, medium halves with some noise, hard halves exactly.
+- **Snake (option A, live shared board):** all snakes on one board, Nokia LCD
+  look. Vs computer: you plus 1-3 bot snakes; last snake alive wins, the
+  longest wins if 2 minutes run out. Online: one player's device runs the game
+  and sends it to the others over Supabase Realtime (a live connection);
+  others send only their turns. Matchmaking, ratings and results still go
+  through the server; the result is reported by the device running the game,
+  so a cheating host could fake it (owner accepted). If that player leaves,
+  the next player's device takes over from the last state.
+
+My calls: the server move result grows an "again" flag (same player moves
+next) and a "done" flag (the server picks the winner from who is still in),
+so Dots & Boxes fits the existing match flow; the shared online screens
+(accounts, lobby, waiting room, leaderboard, profile) are copied into each
+game's repo rather than shared, because every game lives in its own repo.

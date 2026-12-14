@@ -271,6 +271,8 @@ def build_apk(name):
     env = {k: v for k, v in os.environ.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
     # and no Gradle left running afterwards: on Windows it keeps files locked that the next build replaces
     env["GRADLE_OPTS"] = (env.get("GRADLE_OPTS", "") + " -Dorg.gradle.daemon=false").strip()
+    # and Bubblewrap signs the app bundle with a bare "jarsigner", which is in the JDK's bin folder
+    env["PATH"] = str(Path(jdk_tool("jarsigner")).parent) + os.pathsep + env.get("PATH", "")
     for step in (["update", "--skipVersionUpgrade"], ["build"]):
         subprocess.run([bubblewrap, *step, f"--directory={folder}", f"--manifest={manifest}"],
                        cwd=folder, env=env, check=True)

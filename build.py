@@ -15,6 +15,7 @@ then open http://127.0.0.1:8100/tic-tac-toe/ (not "localhost": pygbag treats
 that name as its own test server and the game never finishes loading).
 """
 import ast
+import hashlib
 import json
 import os
 import re
@@ -94,11 +95,11 @@ def prepare(name, temp):
     return copy
 
 
-def draw_icon(name, folder, png):
+def draw_icon(name, folder, png, size=256):
     """Ask the game to draw its own icon, so the icon always matches the game."""
     module, func = GAMES[name]["icon"].split(":")
     draw = ("import os, sys; os.environ['SDL_VIDEODRIVER'] = 'dummy'; import pygame; pygame.init(); "
-            f"from {module} import {func}; pygame.image.save({func}(256), sys.argv[1])")
+            f"from {module} import {func}; pygame.image.save({func}({size}), sys.argv[1])")
     subprocess.run([sys.executable, "-c", draw, str(png)], cwd=folder, check=True)
 
 
@@ -118,6 +119,7 @@ def build_web(name):
                        check=True, stdout=subprocess.DEVNULL)
         shutil.copytree(copy / "build" / "web", HERE / "dist" / name, dirs_exist_ok=True)
     fill_loader(name)
+    add_install_files(name)
     print("built web", name)
 
 
@@ -141,6 +143,63 @@ def fill_loader(name):
     if not (page.parent / "loader.ogg").exists():               # no music: don't ask for it (a 404 in the console)
         html = re.sub(r'\s*<audio id="ld-music"[^>]*></audio>', "", html)
     page.write_text(html, encoding="utf-8")
+
+
+# The offline cache. The game's own files are fetched fresh when online (so a new build shows at
+# once) and kept for offline; pygbag's CDN files never change under one address, so they are
+# served from the cache. Online play always goes to the server.
+SERVICE_WORKER = """const CACHE = "nj-__NAME__-__VERSION__";
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (e) => e.waitUntil(
+    caches.keys()
+        .then((keys) => Promise.all(keys.filter((k) => k.startsWith("nj-__NAME__-") && k !== CACHE).map((k) => caches.delete(k))))
+        .then(() => self.clients.claim())));
+const live = (url) => url.protocol.startsWith("http") && !url.hostname.endsWith("supabase.co");
+// the page lists what it loaded before this worker started (the page itself, pygbag's files)
+self.addEventListener("message", (e) => {
+    const urls = ((e.data && e.data.keep) || []).filter((u) => live(new URL(u)));
+    e.waitUntil(caches.open(CACHE).then((c) => Promise.all(urls.map((u) => c.match(u).then((hit) =>
+        hit || fetch(u).then((r) => r.status === 200 ? c.put(u, r) : null).catch(() => null))))));
+});
+const keep = (request, response) => {
+    if (response.status === 200 || response.type === "opaque") {
+        const copy = response.clone();
+        caches.open(CACHE).then((c) => c.put(request, copy));
+    }
+    return response;
+};
+self.addEventListener("fetch", (e) => {
+    const request = e.request, url = new URL(request.url);
+    if (request.method !== "GET" || !live(url)) return;
+    if (url.origin === location.origin) {
+        e.respondWith(fetch(request).then((r) => keep(request, r)).catch(() => caches.match(request)));
+    } else {
+        e.respondWith(caches.match(request).then((hit) => hit || fetch(request).then((r) => keep(request, r))));
+    }
+});
+"""
+
+
+def add_install_files(name):
+    """Make the page an installable app: a manifest, its icons, and an offline cache."""
+    from PIL import Image
+
+    game, out = GAMES[name], HERE / "dist" / name
+    with tempfile.TemporaryDirectory() as temp:
+        png = Path(temp) / "icon.png"
+        draw_icon(name, PROJECTS / game["folder"], png, 512)
+        big = Image.open(png).convert("RGBA")
+        big.save(out / "icon-512.png")
+        big.resize((192, 192), Image.LANCZOS).save(out / "icon-192.png")
+    app = {"name": game["title"], "short_name": game["title"], "start_url": "./", "scope": "./",
+           "display": "fullscreen", "orientation": "portrait",
+           "background_color": game["page"], "theme_color": game["page"],
+           "icons": [{"src": f"icon-{s}.png", "sizes": f"{s}x{s}", "type": "image/png", "purpose": "any"}
+                     for s in (192, 512)]}
+    (out / "manifest.webmanifest").write_text(json.dumps(app, indent=2), encoding="utf-8")
+    version = hashlib.sha1((out / f"{name}.tar.gz").read_bytes()).hexdigest()[:10]
+    worker = SERVICE_WORKER.replace("__NAME__", name).replace("__VERSION__", version)
+    (out / "sw.js").write_text(worker, encoding="utf-8")
 
 
 def build_exe(name):

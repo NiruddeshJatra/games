@@ -1,5 +1,7 @@
 """The copy that gets packed for the web keeps the game's own sounds and drops the old files."""
 import os
+import shutil
+import subprocess
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -30,3 +32,47 @@ def test_page_asks_for_loader_music_only_when_the_game_has_it(tmp_path, monkeypa
     (out / "loader.ogg").write_bytes(b"OggS")
     build.fill_loader("g")
     assert "loader.ogg" in (out / "index.html").read_text(encoding="utf-8")
+
+
+def test_install_files_make_the_page_an_installable_app(tmp_path, monkeypatch):
+    import json
+
+    import pygame as pg
+
+    def fake_icon(name, folder, png, size=256):
+        pg.image.save(pg.Surface((size, size)), str(png))
+
+    monkeypatch.setattr(build, "HERE", tmp_path)
+    monkeypatch.setattr(build, "draw_icon", fake_icon)
+    out = tmp_path / "dist" / "snake"
+    out.mkdir(parents=True)
+    (out / "snake.tar.gz").write_bytes(b"game v1")
+    build.add_install_files("snake")
+
+    app = json.loads((out / "manifest.webmanifest").read_text(encoding="utf-8"))
+    assert app["name"] == "Snake" and app["start_url"] == "./" and app["scope"] == "./"
+    assert app["display"] == "fullscreen" and app["orientation"] == "portrait"
+    assert app["background_color"] == build.GAMES["snake"]["page"]
+    for icon in app["icons"]:
+        size = int(icon["sizes"].split("x")[0])
+        assert pg.image.load(str(out / icon["src"])).get_size() == (size, size)
+    assert {i["sizes"] for i in app["icons"]} == {"192x192", "512x512"}
+
+    worker = (out / "sw.js").read_text(encoding="utf-8")
+    assert "supabase.co" in worker                       # online play is never served from the cache
+    assert 'addEventListener("message"' in worker        # takes the page's list of what already loaded
+    node = shutil.which("node")
+    if node:                                             # a worker with a syntax error never installs
+        check = subprocess.run([node, "--check", str(out / "sw.js")], capture_output=True, text=True)
+        assert check.returncode == 0, check.stderr
+    first = worker
+    (out / "snake.tar.gz").write_bytes(b"game v2")
+    build.add_install_files("snake")
+    assert (out / "sw.js").read_text(encoding="utf-8") != first   # a new build gets a new cache
+
+
+def test_page_links_the_manifest_and_starts_the_offline_cache():
+    page = (build.HERE / "paper.tmpl").read_text(encoding="utf-8")
+    assert '<link rel="manifest" href="manifest.webmanifest">' in page
+    assert 'register("sw.js")' in page
+    assert "postMessage({ keep:" in page      # what loaded before the worker started gets kept too

@@ -14,6 +14,8 @@ Try it first with:  python -m http.server 8100 -d dist
 then open http://127.0.0.1:8100/tic-tac-toe/ (not "localhost": pygbag treats
 that name as its own test server and the game never finishes loading).
 """
+import ast
+import json
 import os
 import shutil
 import subprocess
@@ -110,7 +112,28 @@ def build_web(name):
                         "--template", str(Path(temp) / "game.tmpl"), "--icon", str(copy / "icon.png"), str(copy)],
                        check=True, stdout=subprocess.DEVNULL)
         shutil.copytree(copy / "build" / "web", HERE / "dist" / name, dirs_exist_ok=True)
+    fill_loader(name)
     print("built web", name)
+
+
+def how_to(name):
+    """The game's own HOW_TO list (in its game.py), so the loader's cards match the game."""
+    package = GAMES[name]["icon"].split(".")[0]
+    tree = ast.parse((PROJECTS / GAMES[name]["folder"] / package / "game.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "HOW_TO" for t in node.targets):
+            return ast.literal_eval(node.value)
+    return []
+
+
+def fill_loader(name):
+    """Put the archive's real size (for the progress bar) and the how-to cards into the page."""
+    page = HERE / "dist" / name / "index.html"
+    archive = (HERE / "dist" / name / f"{name}.tar.gz").stat().st_size
+    tips = [t for t in how_to(name) if len(t) <= 220]          # cards short enough to read in 5 seconds
+    html = page.read_text(encoding="utf-8")
+    html = html.replace("__NJ_ARCHIVE_BYTES__", str(archive)).replace("__NJ_TIPS__", json.dumps(tips))
+    page.write_text(html, encoding="utf-8")
 
 
 def build_exe(name):

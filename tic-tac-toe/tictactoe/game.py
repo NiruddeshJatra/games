@@ -8,7 +8,7 @@ import pygame as pg
 
 from engine.sound import Mixer
 
-from . import chalk, logic, store
+from . import chalk, logic, school, store
 from .chalk import CHALK, DIM, H, PINK, SLATE, W, YELLOW
 from .online import ONLINE_SCENES, OnlineMixin
 from .ui import (BOARD, COLOR, OK_KEYS, WEB, Button, Dust, Ink, Screen, cell_at, cell_center, cell_size,
@@ -22,7 +22,9 @@ MULTI_ABOUT = {"easy": "makes plenty of mistakes", "medium": "takes wins, blocks
 NUMBER_KEYS = {k: i for i, k in enumerate((pg.K_7, pg.K_8, pg.K_9, pg.K_4, pg.K_5, pg.K_6, pg.K_1, pg.K_2, pg.K_3))}
 NUMBER_KEYS.update({k: i for i, k in enumerate((pg.K_KP7, pg.K_KP8, pg.K_KP9, pg.K_KP4, pg.K_KP5,
                                                 pg.K_KP6, pg.K_KP1, pg.K_KP2, pg.K_KP3))})
-HOW_TO = ["Take turns drawing your mark on the board. Two players use a 3x3 board, "
+HOW_TO = ["Chalk School: ten teachers, each with a new rule. Win two rounds to clear a level "
+          "and open the next. Stars: clearing it, not losing a round, winning every round.",
+          "Take turns drawing your mark on the board. Two players use a 3x3 board, "
           "three use 4x4 and four use 5x5.",
           "Three in a row wins the round: across, down or corner to corner.",
           "Fill the board with no line and the round is a draw.",
@@ -44,6 +46,7 @@ CREDITS = [("Tic Tac Toe, chalk edition", 34, CHALK, "title"),
 
 
 BACK_LABELS = ("back", "main menu", "leave match")   # these sound like going back
+SCHOOL_ORDER = [str(k + 1) for k in range(len(school.LEVELS))]   # school levels as the save file names them
 
 
 # a tap that started the game reaches it in its first moment; one made during loading never does
@@ -52,8 +55,9 @@ START_TAP = 1.0
 
 class Match:
     def __init__(self, mode, level, players=2):
-        self.mode, self.level, self.players = mode, level, players   # mode: "cpu", "pvp" or "online"
-        self.n = logic.SIZES[players]
+        self.mode, self.level, self.players = mode, level, players   # mode: cpu, pvp, online or school
+        self.rules = school.LEVELS[level]["rules"] if mode == "school" else None
+        self.n = self.rules["n"] if self.rules else logic.SIZES[players]
         self.scale = 3 / self.n                   # marks shrink on the bigger boards
         self.marks = logic.MARKS[:players]
         self.board = [""] * (self.n * self.n)
@@ -65,8 +69,11 @@ class Match:
         self.phase = "intro"                      # intro, play, cpu, anim, ending, over, erase
         self.wait_until = self.erase_at = 0.0
         self.banner, self.hint = "", ""
+        self.level_done, self.clock_left = False, 0.0     # school: someone has won two rounds; move clock
 
     def name(self, mark):
+        if self.mode == "school":
+            return "you" if mark == "X" else "teacher"
         if self.mode == "cpu":
             if mark == "X":
                 return "you"
@@ -137,14 +144,20 @@ class App(OnlineMixin):
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
         elif scene == "menu":
-            items = [("play vs computer", lambda: self.go("levels")),
+            items = [("chalk school", lambda: self.go("school")),
+                     ("play vs computer", lambda: self.go("levels")),
                      ("play online", self.open_online),
                      ("leaderboard", lambda: self.go("leaderboard")),
                      ("how to play", lambda: self.go("howto")),
                      ("settings", lambda: self.go("settings")),
                      ("credits", lambda: self.go("credits"))]
-            self.buttons = [Button(label, (300, 262 + k * 68), action, size=(330, 52), seed=k + 1)
+            self.buttons = [Button(label, (300, 252 + k * 62), action, size=(330, 50), seed=k + 1)
                             for k, (label, action) in enumerate(items)]
+        elif scene == "school":
+            self.buttons = [Button(str(k + 1), (175 + (k % 2) * 250, 214 + (k // 2) * 92),
+                                   lambda k=k: self.open_school(k), size=(230, 76),
+                                   sub=level["name"], seed=60 + k) for k, level in enumerate(school.LEVELS)]
+            self.buttons.append(back)
         elif scene == "levels":
             self.buttons = self.player_buttons(200, "levels")
             for k, (level, label, about) in enumerate(LEVELS):
@@ -163,6 +176,12 @@ class App(OnlineMixin):
             self.buttons = [back]
         else:
             self.buttons = []
+
+    def open_school(self, k):
+        if store.unlocked(self.data, SCHOOL_ORDER, k):
+            self.start("school", k)
+        else:
+            self.message = f"clear level {k} first"
 
     def player_buttons(self, y, scene):
         """The "2 / 3 / 4 players" choice: three small buttons in a row."""
@@ -184,8 +203,8 @@ class App(OnlineMixin):
                                   Button("leave match", (300, 430), self.leave_match, size=(420, 58), seed=44)]
         else:
             self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
-                                  Button("restart match", (300, 430), lambda: self.start(mode, level, players),
-                                         seed=42),
+                                  Button("restart level" if mode == "school" else "restart match", (300, 430),
+                                         lambda: self.start(mode, level, players), seed=42),
                                   Button("main menu", (300, 510), self.quit_match, seed=43)]
         self.go("play")
         self.begin_round()
@@ -225,13 +244,21 @@ class App(OnlineMixin):
 
     def begin_round(self, fast=False):
         m = self.match
-        m.board, m.turn, m.result, m.phase = [""] * (m.n * m.n), m.starter, None, "intro"
+        m.board = school.empty(m.rules) if m.rules else [""] * (m.n * m.n)
+        m.turn, m.result, m.phase = m.starter, None, "intro"
         speed, delay = (0.12, 0.1) if fast else (0.2, 0.25)
         speed *= 3 / m.n
-        for k, (a, b) in enumerate(grid_lines(m.n)):
+        lines = grid_lines(m.n)
+        for k, (a, b) in enumerate(lines):
             jitter = [(x + self.rng.uniform(-4, 4), y + self.rng.uniform(-4, 4)) for x, y in (a, b)]
             self.ink.add(chalk.line(*jitter, 7 if m.n == 3 else 6, CHALK, self.rng),
                          self.now + delay + k * speed * 0.8, speed)
+        half = cell_size(m.n) // 2 - 14
+        for k, i in enumerate(m.rules["blocked"] if m.rules else ()):   # a hatched square: out of play
+            x, y = cell_center(i, m.n)
+            for d in (-half, 0, half):
+                self.ink.add(chalk.line((x + d - half // 2, y + half), (x + d + half // 2, y - half), 4, DIM,
+                                        self.rng), self.now + delay + (len(lines) + k) * speed * 0.8, speed / 2)
         self.sounds.play("chalk")
 
     def next_turn(self):
@@ -240,6 +267,7 @@ class App(OnlineMixin):
             m.phase = "live"
         elif m.human_turn():
             m.phase = "play"
+            m.clock_left = m.rules["clock"] if m.rules else 0.0
         else:
             m.phase, m.wait_until = "cpu", self.now + self.rng.uniform(0.45, 0.85)
 
@@ -257,7 +285,15 @@ class App(OnlineMixin):
 
     def after_place(self):
         m = self.match
-        won = logic.winner(m.board, m.n)
+        if m.rules:
+            done = school.result(m.board, m.rules)
+            won = done if done and done[0] != "draw" else None
+            if done and not won:
+                m.result = done
+                self.finish_round()
+                return
+        else:
+            won = logic.winner(m.board, m.n)
         if won:
             self.strike(won[1], won[0])
             self.sounds.play("chalk")
@@ -272,7 +308,7 @@ class App(OnlineMixin):
     def strike(self, line, mark):
         """The line through a winning row: pink, or white when pink (the triangle) won."""
         n = self.match.n
-        (x1, y1), (x2, y2) = cell_center(line[0], n), cell_center(line[2], n)
+        (x1, y1), (x2, y2) = cell_center(line[0], n), cell_center(line[-1], n)
         ex, ey = (x2 - x1) * 0.25, (y2 - y1) * 0.25
         self.ink.add(chalk.line((x1 - ex, y1 - ey), (x2 + ex, y2 + ey), 9, CHALK if mark == "T" else PINK,
                                 self.rng, wobble=2.5), self.now + 0.05, 0.28)
@@ -293,14 +329,44 @@ class App(OnlineMixin):
             k = m.score[who] - 1
             if k < 15 and m.players == 2:
                 self.ink.add(tally_stroke("L" if who == "X" else "R", k, COLOR[who], self.rng), self.now + 0.2, 0.09)
+        if m.mode == "school":
+            self.school_round_over()
         if m.mode == "cpu":
             outcome = "win" if who == "X" else "draw" if who == "draw" else "loss"
             if store.record(self.data, m.level, outcome) and self.data["streak"] >= 2:
                 m.hint = f"new best: {self.data['streak']} wins in a row!"
             store.save(self.data)
 
+    def school_round_over(self):
+        """First to two round wins takes the level; clearing it earns stars and opens the next."""
+        m = self.match
+        if m.score["X"] < 2 and m.score["O"] < 2:
+            m.hint = f"you {m.score['X']} - {m.score['O']} teacher. first to 2 clears the level"
+            return
+        m.level_done = True
+        if m.score["O"] >= 2:
+            m.banner, m.hint = "the teacher wins", "tap or press Enter to try again"
+            return
+        stars = school.stars(m.score["X"], m.score["O"], m.score["draw"])
+        better = store.award(self.data, SCHOOL_ORDER[m.level], stars)
+        store.save(self.data)
+        m.banner = "level cleared!"
+        last = m.level + 1 == len(school.LEVELS)
+        m.hint = (f"{stars} star{'s' if stars > 1 else ''}{' - a new best' if better else ''}. "
+                  + ("you passed chalk school!" if last else "tap for the next level"))
+        self.shake = 0.4
+
     def next_round(self):
         m = self.match
+        if m.level_done:
+            if m.score["X"] < 2:
+                self.start("school", m.level)
+            elif m.level + 1 < len(school.LEVELS):
+                self.start("school", m.level + 1)
+            else:
+                self.quit_match()
+                self.go("school")
+            return
         m.starter = m.next_mark(m.starter)
         m.round += 1
         m.phase, m.erase_at = "erase", self.now
@@ -358,6 +424,13 @@ class App(OnlineMixin):
             self.after_place()
         elif m.phase == "ending" and not self.ink.busy():
             self.finish_round()
+        elif m.phase == "play" and m.clock_left:
+            m.clock_left = max(0.0, m.clock_left - dt)
+            if not m.clock_left:                           # out of time: a move is made for you
+                self.place(self.rng.choice(school.legal(m.board, m.rules)))
+        elif m.phase == "cpu" and self.now >= m.wait_until and m.rules:
+            level = school.LEVELS[m.level]
+            self.place(school.teacher_move(m.board, m.rules, m.turn, level["teacher"], self.rng, level.get("slip")))
         elif m.phase == "cpu" and self.now >= m.wait_until:
             self.place(logic.choose_move(m.board, m.turn, m.level, self.rng, m.players))
         elif m.phase == "erase":
@@ -417,8 +490,8 @@ class App(OnlineMixin):
         if math.dist(pos, (300, 50)) < 28:
             self.paused, self.focus = True, 0
         elif m.phase == "play":
-            i = cell_at(pos, m.n)
-            if i is not None and not m.board[i]:
+            i = self.target(cell_at(pos, m.n))
+            if i is not None:
                 self.place(i)
         elif m.phase == "over" and m.mode != "online":
             self.next_round()
@@ -457,11 +530,21 @@ class App(OnlineMixin):
                 dx, dy, n = *moves[key], m.n
                 self.cursor = (self.cursor // n + dy) % n * n + (self.cursor % n + dx) % n
                 self.keyboard = True
-            elif key in OK_KEYS and not m.board[self.cursor]:
-                self.place(self.cursor)
-            elif m.n == 3 and key in NUMBER_KEYS and not m.board[NUMBER_KEYS[key]]:
+            elif key in OK_KEYS and self.target(self.cursor) is not None:
+                self.place(self.target(self.cursor))
+            elif m.n == 3 and key in NUMBER_KEYS and self.target(NUMBER_KEYS[key]) is not None:
                 self.cursor = NUMBER_KEYS[key]
-                self.place(self.cursor)
+                self.place(self.target(self.cursor))
+
+    def target(self, i):
+        """The square a tap on square i fills, or None: taken, out of play, or (with gravity)
+        a full column. With gravity the mark falls to the bottom of i's column."""
+        m = self.match
+        if i is None:
+            return None
+        if m.rules:
+            return school.drop(m.board, m.rules, i)
+        return None if m.board[i] else i
 
     # ---------------------------------------------------------- drawing
 
@@ -493,6 +576,12 @@ class App(OnlineMixin):
             self.blit_text("Tic Tac Toe", 96, (300, 118), kind="title")
             self.blit_text("a chalkboard classic", 28, (300, 208), DIM)
             self.blit_text(self._record_line(), 22, (300, 706), DIM)
+        elif scene == "school":
+            self.blit_text("chalk school", 60, (300, 82), kind="title")
+            total = sum(self.data["stars"].get(k, 0) for k in SCHOOL_ORDER)
+            self.blit_text(self.message or f"{total} of {3 * len(SCHOOL_ORDER)} stars", 24, (300, 142),
+                           PINK if self.message else DIM)
+            self.draw_school_marks()
         elif scene == "levels":
             self.blit_text("pick your opponent", 56, (300, 110), kind="title")
             words = ("you draw X and the computer draws O" if self.players == 2
@@ -505,12 +594,8 @@ class App(OnlineMixin):
                 self.blit_text(f"best win streak vs computer: {best}", 24, (300, 470), DIM)
         elif scene == "howto":
             self.blit_text("how to play", 64, (300, 110), kind="title")
-            y = 190
-            for para in HOW_TO:
-                for line in chalk.wrap(para, 27, 470):
-                    self.blit_text(line, 27, (300, y))
-                    y += 34
-                y += 16
+            for line, y, size in self.howto_lines():
+                self.blit_text(line, size, (300, y))
         elif scene == "credits":
             self.blit_text("credits", 64, (300, 110), kind="title")
             y = 200
@@ -518,6 +603,33 @@ class App(OnlineMixin):
                 if words:
                     self.blit_text(words, size, (300, y), color, kind)
                 y += size + 18
+
+    def draw_school_marks(self):
+        """Each level's best stars in its corner, or a padlock while it is closed."""
+        c = self.canvas
+        for k, button in enumerate(self.buttons[:len(SCHOOL_ORDER)]):
+            r = button.rect
+            if not store.unlocked(self.data, SCHOOL_ORDER, k):
+                body = pg.Rect(r.right - 30, r.top + 14, 18, 14)
+                pg.draw.arc(c, DIM, (body.left + 3, body.top - 9, 12, 16), 0, math.pi, 2)
+                pg.draw.rect(c, DIM, body)
+                continue
+            got = self.data["stars"].get(SCHOOL_ORDER[k], 0)
+            for i in range(3):
+                star(c, (r.right - 20 - (2 - i) * 18, r.top + 16), 7, YELLOW if i < got else DIM, i < got)
+
+    def howto_lines(self):
+        """The how-to text as (line, y, size), at the largest size that ends above the back button."""
+        for size in range(27, 17, -1):
+            y, out = 180, []
+            for para in HOW_TO:
+                for line in chalk.wrap(para, size, 500):
+                    out.append((line, y, size))
+                    y += size + 5
+                y += size // 2
+            if y - size // 2 < 640:
+                return out
+        return out
 
     def _record_line(self):
         totals = {o: sum(row[o] for row in self.data["record"].values()) for o in store.OUTCOMES}
@@ -569,6 +681,11 @@ class App(OnlineMixin):
             if extra > 0:
                 self.blit_text(f"+{extra}", 22, (228 if mark == "X" else 372, 114), COLOR[mark])
         c.blit(self.pause_icon, (276, 26))
+        if m.mode == "school":
+            level = school.LEVELS[m.level]
+            self.blit_text(f"level {m.level + 1}: {level['name']}", 26, (300, 104), YELLOW)
+            self.blit_text(level["about"], 22, (300, 134), DIM)
+            return
         self.blit_text(f"round {m.round}", 26, (300, 104), DIM)
         if m.score["draw"]:
             self.blit_text(f"draws {m.score['draw']}", 22, (300, 134), DIM)
@@ -598,7 +715,8 @@ class App(OnlineMixin):
         if m.phase == "play" and not self.paused:
             cs = cell_size(m.n)
             cell = self.cursor if self.keyboard else self.hover_cell
-            if cell is not None and cell < len(m.board) and not m.board[cell]:
+            cell = self.target(cell) if cell is not None and cell < len(m.board) else None
+            if cell is not None:
                 key = (m.turn, m.n)
                 if key not in self.ghost:
                     self.ghost[key] = chalk.drawn(mark_strokes(m.turn, (cs // 2, cs // 2), random.Random(5), m.scale),
@@ -619,7 +737,7 @@ class App(OnlineMixin):
         # the line under the board
         if m.phase == "over":
             who = m.result[0]
-            color = DIM if who == "draw" else PINK if (m.mode == "cpu" and who != "X") else COLOR[who]
+            color = DIM if who == "draw" else PINK if (m.mode in ("cpu", "school") and who != "X") else COLOR[who]
             self.blit_text(m.banner, 54, (300, 676), color, "title")
             self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 722),
                            YELLOW if m.hint else DIM)
@@ -627,8 +745,17 @@ class App(OnlineMixin):
             who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
             self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 686), COLOR[m.turn] if m.players > 2 else YELLOW)
         elif m.phase in ("play", "anim", "intro") and m.human_turn():
-            words = "your move" if m.mode == "cpu" else f"{m.name(m.turn)}, your move"
-            self.blit_text(words, 30, (300, 686), COLOR[m.turn])
+            words = "your move" if m.mode in ("cpu", "school") else f"{m.name(m.turn)}, your move"
+            if m.clock_left and m.phase == "play":
+                words += f"  {math.ceil(m.clock_left)}"
+            self.blit_text(words, 30, (300, 686), PINK if 0 < m.clock_left <= 1.5 else COLOR[m.turn])
+
+
+def star(surf, center, radius, color, filled=True):
+    x, y = center
+    pts = [(x + math.sin(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45),
+            y - math.cos(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45)) for k in range(10)]
+    pg.draw.polygon(surf, color, pts, 0 if filled else 2)
 
 
 async def main():

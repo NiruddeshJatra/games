@@ -1,0 +1,611 @@
+"""Dots & Boxes, notebook edition: the screens, the input and the match itself."""
+import asyncio
+import math
+import random
+
+import pygame as pg
+
+from . import logic, paper, store
+from .online import ONLINE_SCENES, OnlineMixin
+from .paper import ACCENT, H, INK as PEN, PAPER, PENCIL, RED, W
+from .sound import Sounds
+from .ui import BOARD, INK, OK_KEYS, WEB, Button, Ink, Screen, box_rect, dot_pos, edge_at, edge_ends, gap
+
+LEVELS = [("easy", "Easy", "makes plenty of mistakes"),
+          ("medium", "Medium", "never hands you a box early"),
+          ("hard", "Hard", "counts the chains at the end")]
+HOW_TO = ["Take turns drawing a line between two dots next to each other.",
+          "Draw the fourth side of a box and it is yours: it gets coloured in and you move again.",
+          "When every box is taken, most boxes wins the round. A tie for most is a draw.",
+          "2 players: 4x4 boxes. 3 players: 5x5. 4 players: 6x6.",
+          "Play Online: 2 to 4 at a table, with ratings and 30 seconds a move. Run out of time or "
+          "leave and you are out; the rest play on.",
+          "Click or tap a line. Keyboard: arrows, then Enter. Esc pauses."]
+CREDITS = [("Dots & Boxes, notebook edition", 34, PEN, "title"),
+           ("made by niruddeshjatra", 26, PEN, "hand"),
+           ("", 14, PENCIL, "hand"),
+           ("fonts: Caveat Brush and Patrick Hand", 24, PENCIL, "hand"),
+           ("(SIL Open Font License)", 22, PENCIL, "hand"),
+           ("sounds: made in code", 24, PENCIL, "hand"),
+           ("", 14, PENCIL, "hand"),
+           ("more games at niruddeshjatra.space/games", 24, ACCENT, "hand")]
+
+
+class Match:
+    def __init__(self, mode, level, players=2):
+        self.mode, self.level, self.players = mode, level, players   # mode: "cpu" or "online"
+        self.n = logic.SIZES[players]
+        self.marks = logic.INKS[:players]
+        self.lines = [""] * logic.edge_count(self.n)
+        self.boxes = [""] * (self.n * self.n)
+        self.taken = dict.fromkeys(self.marks, 0)  # boxes this round
+        self.starter = self.turn = self.marks[0]
+        self.score = dict.fromkeys(self.marks, 0)  # rounds won
+        self.score["draw"] = 0
+        self.round = 1
+        self.result = None                        # winner or "draw" when the round ends
+        self.got = 0                              # boxes the last line finished
+        self.again_until = 0.0                    # show "again!" until then
+        self.phase = "intro"                      # intro, play, cpu, anim, over, erase (online: live, ...)
+        self.wait_until = self.erase_at = 0.0
+        self.banner, self.hint = "", ""
+
+    def name(self, mark):
+        if self.mode == "cpu":
+            if mark == self.marks[0]:
+                return "you"
+            return "computer" if self.players == 2 else f"computer {self.marks.index(mark)}"
+        return f"player {self.marks.index(mark) + 1}"
+
+    def next_mark(self, mark):
+        return self.marks[(self.marks.index(mark) + 1) % self.players]
+
+    def human_turn(self):
+        return self.turn == self.marks[0]
+
+
+# ---------------------------------------------------------------- the app
+
+class App(OnlineMixin):
+    def __init__(self):
+        self.screen = Screen()
+        self.canvas = pg.Surface((W, H))
+        self.base = paper.background()
+        self.layer = pg.Surface((W, H), pg.SRCALPHA)   # pen drawn during a match
+        self.data = store.load()
+        self.sounds = Sounds(self.data["sound"])
+        self.rng = random.Random()
+        self.ink = Ink()
+        self.running, self.paused = True, False
+        self.now, self.shake = 0.0, 0.0
+        self.match = None
+        self.hover_edge, self.cursor, self.keyboard = None, 0, False
+        self.eraser_at = None
+        self.confirm_reset = False
+        self.players = 2                                # 2, 3 or 4, chosen before a match
+        self.over_buttons = []
+        self.first_tap = WEB
+        self.init_online()
+        self._make_art()
+        self.go("menu")
+
+    def _make_art(self):
+        rng = random.Random(21)
+        self.arrow = paper.drawn([paper.line((4, 20), (38, 20), 4, PEN, rng),
+                                  paper.line((26, 9), (40, 20), 4, PEN, rng),
+                                  paper.line((40, 20), (26, 31), 4, PEN, rng)], (46, 40))
+        self.pause_icon = paper.drawn([paper.arc((24, 24), 19, 19, -1.6, math.tau * 1.05, 3, PENCIL, rng),
+                                       paper.line((19, 15), (19, 33), 4, PENCIL, rng),
+                                       paper.line((29, 15), (29, 33), 4, PENCIL, rng)], (48, 48))
+        art = [paper.line((150, 178), (450, 174), 5, ACCENT, rng, wobble=2.5)]
+        art += paper.hatch((70, 52, 40, 40), paper.BLUE, rng) + paper.hatch((490, 52, 40, 40), RED, rng)
+        art += [paper.line((70, 52), (110, 52), 4, paper.BLUE, rng), paper.line((110, 52), (110, 92), 4, RED, rng),
+                paper.line((490, 92), (530, 92), 4, RED, rng), paper.line((490, 52), (490, 92), 4, paper.BLUE, rng)]
+        self.menu_art = paper.drawn(art, (W, H))
+        for x, y in ((70, 52), (110, 52), (70, 92), (110, 92), (490, 52), (530, 52), (490, 92), (530, 92)):
+            pg.draw.circle(self.menu_art, PEN, (x, y), 5)
+        self.glyph = {}                           # a coloured-in box per ink, for the name chips
+        for mark in logic.INKS:
+            g = random.Random(8)
+            self.glyph[mark] = paper.drawn(paper.hatch((6, 6, 28, 28), INK[mark], g, gap=6)
+                                           + paper.box((6, 6, 28, 28), INK[mark], 3, g), (40, 40))
+        self.dots = {}                            # the board's dots, per board size
+        for n in logic.SIZES.values():
+            surf = pg.Surface((W, H), pg.SRCALPHA)
+            for r in range(n + 1):
+                for c in range(n + 1):
+                    pg.draw.circle(surf, PEN, dot_pos(r, c, n), 6 if n < 6 else 5)
+            self.dots[n] = surf
+        self.eraser = paper.eraser()
+        self.dim = pg.Surface((W, H), pg.SRCALPHA)
+        self.dim.fill((*PAPER, 225))
+
+    # ---------------------------------------------------------- screens
+
+    def go(self, scene):
+        self.scene, self.focus, self.confirm_reset = scene, 0, False
+        if self.fields:
+            self.fields.close()
+            self.fields = None
+        self.message = ""
+        back = Button("back", (300, 680), lambda: self.go("menu"), size=(200, 52), seed=9)
+        if scene in ONLINE_SCENES:
+            self.buttons = self.online_buttons(scene)
+        elif scene == "menu":
+            items = [("play vs computer", lambda: self.go("levels")),
+                     ("play online", self.open_online),
+                     ("leaderboard", lambda: self.go("leaderboard")),
+                     ("how to play", lambda: self.go("howto")),
+                     ("settings", lambda: self.go("settings")),
+                     ("credits", lambda: self.go("credits"))]
+            self.buttons = [Button(label, (300, 262 + k * 68), action, size=(330, 52), seed=k + 1)
+                            for k, (label, action) in enumerate(items)]
+        elif scene == "levels":
+            self.buttons = []                      # vs computer is always one-on-one
+            for k, (level, label, about) in enumerate(LEVELS):
+                row = self.data["record"][level]
+                if any(row.values()):
+                    about += f"  ·  {row['win']}-{row['draw']}-{row['loss']}"
+                self.buttons.append(Button(label, (300, 318 + k * 106), lambda lv=level: self.start("cpu", lv),
+                                           size=(380, 86), sub=about, seed=k + 11))
+            self.buttons.append(back)
+        elif scene == "settings":
+            self.buttons = [Button(self._sound_label(), (300, 280), self.toggle_sound, seed=31),
+                            Button("reset my record", (300, 370), self.reset_record, seed=32), back]
+        elif scene in ("howto", "credits"):
+            self.buttons = [back]
+        else:
+            self.buttons = []
+
+    def player_buttons(self, y, scene):
+        """The "2 / 3 / 4 players" choice: three small buttons in a row."""
+        def pick(k):
+            self.players = k
+            self.go(scene)
+            self.focus = k - 2
+        return [Button(f"{k} players", (300 + (k - 3) * 140, y), lambda k=k: pick(k), size=(128, 46),
+                       seed=150 + k, on=k == self.players) for k in (2, 3, 4)]
+
+    def start(self, mode, level=None, players=None):
+        self.match = Match(mode, level, 2 if mode == "cpu" else players or self.players)   # vs computer: one-on-one
+        self.cursor = 0
+        self.layer.fill((0, 0, 0, 0))
+        self.ink.queue.clear()
+        self.paused, self.eraser_at, self.confirm_leave = False, None, False
+        if mode == "online":
+            self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
+                                  Button("leave match", (300, 430), self.leave_match, size=(420, 58), seed=44)]
+        else:
+            self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
+                                  Button("restart match", (300, 430), lambda: self.start(mode, level, players),
+                                         seed=42),
+                                  Button("main menu", (300, 510), self.quit_match, seed=43)]
+        self.go("play")
+        self.begin_round()
+
+    def quit_match(self):
+        self.paused, self.match, self.eraser_at, self.watch = False, None, None, None
+        self.ink.queue.clear()
+        self.go("menu")
+
+    def resume(self):
+        self.paused, self.confirm_leave = False, False
+        if self.match and self.match.mode == "online":
+            self.pause_buttons[1].label = "leave match"
+
+    def _sound_label(self):
+        return f"sound: {'on' if self.data['sound'] else 'off'}"
+
+    def toggle_sound(self):
+        self.data["sound"] = self.sounds.enabled = not self.data["sound"]
+        store.save(self.data)
+        self.buttons[0].label = self._sound_label()
+
+    def reset_record(self):
+        if not self.confirm_reset:
+            self.confirm_reset = True
+            self.buttons[1].label = "tap again to erase it"
+            return
+        sound = self.data["sound"]
+        self.data = store.defaults()
+        self.data["sound"] = sound
+        store.save(self.data)
+        self.confirm_reset = False
+        self.buttons[1].label = "record erased"
+
+    # ---------------------------------------------------------- a match
+
+    def begin_round(self, fast=False):
+        m = self.match
+        m.lines, m.boxes = [""] * logic.edge_count(m.n), [""] * (m.n * m.n)
+        m.taken = dict.fromkeys(m.marks, 0)
+        m.turn, m.result, m.got, m.phase = m.starter, None, 0, "intro"
+        m.wait_until = self.now + (0.15 if fast else 0.4)
+        self.sounds.play("paper")
+
+    def next_turn(self):
+        m = self.match
+        if m.mode == "online":
+            m.phase = "live"
+        elif m.human_turn():
+            m.phase = "play"
+        else:
+            m.phase, m.wait_until = "cpu", self.now + self.rng.uniform(0.35, 0.7)
+
+    def draw_line(self, edge, mark, start=None):
+        """Ink one line, and colour in any box it finished."""
+        m = self.match
+        a, b = edge_ends(edge, m.n)
+        start = self.now if start is None else start
+        self.ink.add(paper.line(a, b, 5, INK[mark], self.rng, wobble=1.0), start, 0.16)
+        for box in logic.boxes_of(edge, m.n):
+            if m.boxes[box] == mark and logic.drawn(m.lines, box, m.n) == 4:
+                self.colour_box(box, mark, start + 0.16)
+        self.sounds.play("paper")
+
+    def colour_box(self, box, mark, start):
+        r = box_rect(box, self.match.n).inflate(-12, -12)
+        for k, stroke in enumerate(paper.hatch(r, INK[mark], self.rng, gap=8)):
+            self.ink.add(stroke, start + k * 0.012, 0.05)
+
+    def place(self, edge):
+        m = self.match
+        if m.mode == "online":
+            self.place_online(edge)
+            return
+        m.got = logic.apply(m.lines, m.boxes, edge, m.turn, m.n)
+        m.taken[m.turn] += m.got
+        self.draw_line(edge, m.turn)
+        m.phase = "anim"
+
+    def after_place(self):
+        m = self.match
+        if all(m.boxes):
+            top = max(m.taken.values())
+            leaders = [mark for mark in m.marks if m.taken[mark] == top]
+            m.result = leaders[0] if len(leaders) == 1 else "draw"
+            self.finish_round()
+            return
+        if m.got:
+            m.again_until = self.now + 1.2
+            self.sounds.play("win" if m.human_turn() else "tap")
+        else:
+            m.turn = m.next_mark(m.turn)
+        self.next_turn()
+
+    def finish_round(self):
+        m = self.match
+        who = m.result
+        m.score[who] += 1
+        m.phase, m.hint = "over", ""
+        me = m.marks[0]
+        if who == "draw":
+            m.banner = "it's a draw"
+            self.sounds.play("draw")
+        else:
+            m.banner = "you win!" if m.mode == "cpu" and who == me else f"{m.name(who)} wins!"
+            self.sounds.play("lose" if m.mode == "cpu" and who != me else "win")
+            self.shake = 0.2
+        if m.mode == "cpu":
+            outcome = "win" if who == me else "draw" if who == "draw" else "loss"
+            if store.record(self.data, m.level, outcome) and self.data["streak"] >= 2:
+                m.hint = f"new best: {self.data['streak']} wins in a row!"
+            store.save(self.data)
+
+    def next_round(self):
+        m = self.match
+        m.starter = m.next_mark(m.starter)
+        m.round += 1
+        m.phase, m.erase_at = "erase", self.now
+        self.sounds.play("erase")
+
+    def update_erase(self):
+        """The eraser rubs the page out in three passes, then a new round starts."""
+        m = self.match
+        p = (self.now - m.erase_at) / 0.6
+        self.eraser_at = None
+        for k in range(3):
+            pb = max(0.0, min(1.0, p * 3 - k))
+            if pb <= 0:
+                continue
+            band = pg.Rect(BOARD.left - 30, BOARD.top - 30 + k * 170, BOARD.width + 60, 170)
+            reach = int(band.width * pb)
+            if k % 2 == 0:
+                self.layer.fill((0, 0, 0, 0), (band.left, band.top, reach, band.height))
+                front = band.left + reach
+            else:
+                self.layer.fill((0, 0, 0, 0), (band.right - reach, band.top, reach, band.height))
+                front = band.right - reach
+            if pb < 1:
+                self.eraser_at = (front, band.centery)
+        if p >= 1:
+            self.begin_round(fast=True)
+
+    def update(self, dt):
+        self.shake = max(0.0, self.shake - dt)
+        self.update_online(dt)
+        m = self.match
+        online = self.scene == "play" and m is not None and m.mode == "online"
+        if self.scene != "play" or m is None or (self.paused and not online):
+            return
+        self.now += dt                       # an online match goes on while paused: the clock is real
+        self.ink.update(self.layer, self.now)
+        if online and m.phase != "intro" and m.phase != "erase":
+            self.update_online_match()
+        elif m.phase == "intro" and self.now >= m.wait_until:
+            self.next_turn()
+        elif m.phase == "anim" and not self.ink.busy():
+            self.after_place()
+        elif m.phase == "cpu" and self.now >= m.wait_until:
+            self.place(logic.choose_edge(m.lines, m.boxes, m.n, m.level, self.rng))
+        elif m.phase == "erase":
+            self.update_erase()
+
+    # ---------------------------------------------------------- input
+
+    def active_buttons(self):
+        if self.scene == "play":
+            if self.paused:
+                return self.pause_buttons
+            m = self.match
+            return self.over_buttons if m and m.mode == "online" and m.phase == "over" else []
+        return self.buttons
+
+    def handle(self, event):
+        if self.first_tap and event.type == pg.MOUSEBUTTONDOWN:
+            self.first_tap = False     # the browser's "click or tap to start" tap is not meant for the menu
+            return
+        if event.type == pg.QUIT and not WEB:
+            self.running = False
+        elif self.fields and self.fields.focused() and event.type in (pg.KEYDOWN, pg.TEXTINPUT):
+            action = self.fields.handle(event)    # typing into a box (the browser reads its own boxes)
+            if action:
+                self.field_action(action)
+        elif event.type == pg.MOUSEMOTION:
+            self.pointer(self.screen.to_canvas(event.pos))
+        elif event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
+            self.click(self.screen.to_canvas(event.pos))
+        elif event.type == pg.KEYDOWN:
+            self.key(event.key)
+
+    def pointer(self, pos):
+        for k, button in enumerate(self.active_buttons()):
+            if button.rect.collidepoint(pos):
+                self.focus = k
+        if self.scene == "play" and self.match:
+            self.hover_edge, self.keyboard = edge_at(pos, self.match.n), False
+
+    def click(self, pos):
+        if self.fields and not WEB and self.fields.click(pos):
+            return
+        if self.fields and not WEB:
+            self.fields.focus = None
+        for button in self.active_buttons():
+            if button.rect.collidepoint(pos):
+                self.sounds.play("tap")
+                button.action()
+                return
+        if self.scene != "play" or self.paused:
+            return
+        m = self.match
+        if math.dist(pos, (300, 50)) < 28:
+            self.paused, self.focus = True, 0
+        elif m.phase == "play":
+            e = edge_at(pos, m.n)
+            if e is not None and not m.lines[e]:
+                self.place(e)
+        elif m.phase == "over" and m.mode != "online":
+            self.next_round()
+
+    def step_cursor(self, dx, dy):
+        """Move the keyboard cursor to the nearest line in that direction."""
+        m = self.match
+        (x1, y1), (x2, y2) = edge_ends(self.cursor, m.n)
+        here = ((x1 + x2) / 2, (y1 + y2) / 2)
+        best, best_d = self.cursor, None
+        for e in range(len(m.lines)):
+            (a1, b1), (a2, b2) = edge_ends(e, m.n)
+            x, y = (a1 + a2) / 2 - here[0], (b1 + b2) / 2 - here[1]
+            ahead = x * dx + y * dy
+            if ahead <= 1:
+                continue
+            d = ahead + 2 * abs(x * dy - y * dx)          # prefer straight ahead
+            if best_d is None or d < best_d:
+                best, best_d = e, d
+        self.cursor = best
+
+    def key(self, key):
+        buttons = self.active_buttons()
+        if buttons:
+            if key in (pg.K_UP, pg.K_LEFT):
+                self.focus = (self.focus - 1) % len(buttons)
+            elif key in (pg.K_DOWN, pg.K_RIGHT, pg.K_TAB):
+                self.focus = (self.focus + 1) % len(buttons)
+            elif key in OK_KEYS:
+                self.sounds.play("tap")
+                buttons[min(self.focus, len(buttons) - 1)].action()
+            elif key == pg.K_ESCAPE:
+                if self.paused:
+                    self.resume()
+                elif self.scene == "play":
+                    self.paused, self.focus = True, 0
+                elif self.scene in ("join", "profile", "waiting"):
+                    self.cancel_wait() if self.scene == "waiting" else self.go("lobby")
+                elif self.scene != "menu":
+                    self.go("menu")
+            return
+        if self.scene != "play":
+            return
+        m = self.match
+        if key in (pg.K_ESCAPE, pg.K_p):
+            self.paused, self.focus = True, 0
+        elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
+            self.next_round()
+        elif m.phase == "play":
+            moves = {pg.K_LEFT: (-1, 0), pg.K_RIGHT: (1, 0), pg.K_UP: (0, -1), pg.K_DOWN: (0, 1)}
+            if key in moves:
+                self.step_cursor(*moves[key])
+                self.keyboard = True
+            elif key in OK_KEYS and not m.lines[self.cursor]:
+                self.place(self.cursor)
+
+    # ---------------------------------------------------------- drawing
+
+    def blit_text(self, words, size, center, color=PEN, kind="hand"):
+        surf = paper.text(words, size, color, kind)
+        self.canvas.blit(surf, surf.get_rect(center=center))
+
+    def draw(self):
+        c = self.canvas
+        c.blit(self.base, (0, 0))
+        if self.scene == "play":
+            self.draw_match()
+        elif self.scene in ONLINE_SCENES:
+            self.draw_online_page()
+        else:
+            self.draw_page()
+        for k, button in enumerate(self.active_buttons()):
+            button.draw(c, k == self.focus, self.arrow)
+        shake = (0, 0)
+        if self.shake:
+            shake = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
+        self.screen.present(c, shake)
+
+    def draw_page(self):
+        scene = self.scene
+        if scene == "menu":
+            self.canvas.blit(self.menu_art, (0, 0))
+            self.blit_text("Dots & Boxes", 88, (300, 118), kind="title")
+            self.blit_text("a graph-paper classic", 28, (300, 208), PENCIL)
+            self.blit_text(self._record_line(), 22, (300, 706), PENCIL)
+        elif scene == "levels":
+            self.blit_text("pick your opponent", 56, (300, 110), kind="title")
+            self.blit_text("you draw in blue, the computer in red", 24, (300, 252), PENCIL)
+        elif scene == "settings":
+            self.blit_text("settings", 64, (300, 130), kind="title")
+            best = self.data["best_streak"]
+            if best:
+                self.blit_text(f"best win streak vs computer: {best}", 24, (300, 470), PENCIL)
+        elif scene == "howto":
+            self.blit_text("how to play", 64, (300, 100), kind="title")
+            y = 170
+            for para in HOW_TO:
+                for line in paper.wrap(para, 25, 480):
+                    self.blit_text(line, 25, (300, y))
+                    y += 31
+                y += 12
+        elif scene == "credits":
+            self.blit_text("credits", 64, (300, 110), kind="title")
+            y = 200
+            for words, size, color, kind in CREDITS:
+                if words:
+                    self.blit_text(words, size, (300, y), color, kind)
+                y += size + 18
+
+    def _record_line(self):
+        totals = {o: sum(row[o] for row in self.data["record"].values()) for o in store.OUTCOMES}
+        if not any(totals.values()):
+            return "no games yet. the page is blank."
+        return (f"vs computer: {totals['win']} won · {totals['draw']} drawn · {totals['loss']} lost"
+                f" · best streak {self.data['best_streak']}")
+
+    def draw_match(self):
+        c, m = self.canvas, self.match
+        if m.mode == "online":
+            self.draw_online_header()
+        else:
+            self.draw_header()
+        c.blit(self.layer, (0, 0))
+        self.draw_cursor()
+        c.blit(self.dots[m.n], (0, 0))
+        if self.eraser_at:
+            x, y = self.eraser_at
+            c.blit(self.eraser, (x - 50, y - 20))
+        if m.mode == "online":
+            self.draw_online_footer()
+        else:
+            self.draw_footer()
+        if self.paused:
+            c.blit(self.dim, (0, 0))
+            self.blit_text("paused", 72, (300, 230), kind="title")
+            if m.mode == "online":
+                self.blit_text("the clock keeps running", 26, (300, 290), PENCIL)
+
+    def draw_header(self):
+        m = self.match
+        live = m.phase in ("play", "cpu", "anim", "intro")
+        self.draw_chips([(mark, m.name(mark), f"{m.taken[mark]} boxes · won {m.score[mark]}", False)
+                         for mark in m.marks], m.turn if live else None)
+        self.canvas.blit(self.pause_icon, (276, 26))
+        self.blit_text(f"round {m.round}", 24, (80, 50), PENCIL)
+        if m.score["draw"]:
+            self.blit_text(f"draws {m.score['draw']}", 22, (520, 50), PENCIL)
+
+    def draw_chips(self, chips, turn):
+        """One name per player along the top: their ink, their name, a line under whoever is on turn."""
+        c = self.canvas
+        width = W // len(chips)
+        for k, (mark, name, sub, out) in enumerate(chips):
+            cx = width * k + width // 2
+            glyph = self.glyph[mark]
+            glyph.set_alpha(90 if out else 255)
+            c.blit(glyph, glyph.get_rect(center=(cx, 98)))
+            color = PENCIL if out else INK[mark]
+            size = 30
+            label = paper.text(name, size, color, "title")
+            while label.get_width() > width - 16 and size > 16:
+                size -= 2
+                label = paper.text(name, size, color, "title")
+            rect = label.get_rect(center=(cx, 134))
+            c.blit(label, rect)
+            if turn == mark:
+                pg.draw.line(c, INK[mark], (rect.left + 2, rect.bottom + 1), (rect.right - 2, rect.bottom), 3)
+            self.blit_text(sub, 19, (cx, 161), PENCIL)
+
+    def draw_cursor(self):
+        c, m = self.canvas, self.match
+        if m.phase != "play" or self.paused:
+            return
+        e = self.cursor if self.keyboard else self.hover_edge
+        if e is None or m.lines[e]:
+            return
+        a, b = edge_ends(e, m.n)
+        pg.draw.line(c, paper.mix(INK[m.turn], PAPER, 0.65), a, b, 6)
+        if self.keyboard:
+            mid = ((a[0] + b[0]) // 2, (a[1] + b[1]) // 2)
+            pg.draw.circle(c, ACCENT, mid, max(8, gap(m.n) // 7), 3)
+
+    def draw_footer(self):
+        m = self.match
+        if m.phase == "over":
+            who = m.result
+            me = m.marks[0]
+            color = PENCIL if who == "draw" else RED if (m.mode == "cpu" and who != me) else INK[who]
+            self.blit_text(m.banner, 54, (300, 690), color, "title")
+            self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 736),
+                           ACCENT if m.hint else PENCIL)
+        elif self.now < m.again_until and m.phase in ("play", "cpu", "anim"):
+            words = "a box! go again" if m.human_turn() else f"{m.name(m.turn)} goes again"
+            self.blit_text(words, 30, (300, 700), INK[m.turn])
+        elif m.phase == "cpu":
+            who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
+            self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 700), INK[m.turn])
+        elif m.phase in ("play", "anim", "intro") and m.human_turn():
+            self.blit_text("your move", 30, (300, 700), INK[m.turn])
+
+
+async def main():
+    pg.mixer.pre_init(22050, -16, 2, 512)
+    pg.init()
+    pg.display.set_caption("Dots & Boxes")
+    pg.display.set_icon(paper.icon(64))
+    app = App()
+    clock = pg.time.Clock()
+    while app.running:
+        dt = min(clock.tick(60) / 1000, 0.05)
+        for event in pg.event.get():
+            app.handle(event)
+        app.update(dt)
+        app.draw()
+        await asyncio.sleep(0)    # lets the browser breathe; harmless on the desktop
+    pg.quit()

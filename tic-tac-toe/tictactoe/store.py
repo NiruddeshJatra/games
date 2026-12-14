@@ -4,7 +4,7 @@ Desktop: a small JSON file in your user folder.
 Browser: the page's localStorage (pygbag lets Python reach it).
 """
 from engine import store as _store
-from engine.store import OUTCOMES, WEB, record  # noqa: F401  (part of this module's interface)
+from engine.store import OUTCOMES, WEB, award, record, unlocked  # noqa: F401  (part of this module's interface)
 
 from .logic import LEVELS
 

@@ -17,17 +17,17 @@ SIZES = {2: 3, 3: 4, 4: 5}            # players -> board width
 
 
 @lru_cache(maxsize=None)
-def lines(n):
-    """Every run of three cells in a row, column or diagonal of an n x n board."""
-    if n == 3:
+def lines(n, k=3):
+    """Every run of k cells in a row, column or diagonal of an n x n board."""
+    if n == 3 and k == 3:
         return LINES
     found = []
     for r in range(n):
         for c in range(n):
             for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
-                end_r, end_c = r + 2 * dr, c + 2 * dc
+                end_r, end_c = r + (k - 1) * dr, c + (k - 1) * dc
                 if 0 <= end_r < n and 0 <= end_c < n:
-                    found.append(tuple((r + k * dr) * n + c + k * dc for k in range(3)))
+                    found.append(tuple((r + j * dr) * n + c + j * dc for j in range(k)))
     return tuple(found)
 
 

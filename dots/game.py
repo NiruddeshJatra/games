@@ -221,7 +221,7 @@ class App(OnlineMixin):
         m.taken = dict.fromkeys(m.marks, 0)
         m.turn, m.result, m.got, m.phase = m.starter, None, 0, "intro"
         m.wait_until = self.now + (0.15 if fast else 0.4)
-        self.sounds.play("chalk")
+        self.sounds.play("paper")
 
     def next_turn(self):
         m = self.match
@@ -241,7 +241,7 @@ class App(OnlineMixin):
         for box in logic.boxes_of(edge, m.n):
             if m.boxes[box] == mark and logic.drawn(m.lines, box, m.n) == 4:
                 self.colour_box(box, mark, start + 0.16)
-        self.sounds.play("chalk")
+        self.sounds.play("paper")
 
     def colour_box(self, box, mark, start):
         r = box_rect(box, self.match.n).inflate(-12, -12)

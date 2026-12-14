@@ -117,6 +117,7 @@ def test_apk_build_lets_windows_run_gradlew_from_the_project(monkeypatch, tmp_pa
     monkeypatch.setattr(build, "HERE", tmp_path)
     monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
     monkeypatch.setattr(build.shutil, "which", lambda name: "bubblewrap")
+    monkeypatch.setattr(build, "jdk_tool", lambda tool: str(tmp_path / "jdk" / "bin" / tool))
     monkeypatch.setattr(build.shutil, "copy", lambda *a: None)
     envs = []
     monkeypatch.setattr(build.subprocess, "run", lambda cmd, **kw: envs.append(kw.get("env")))
@@ -125,3 +126,5 @@ def test_apk_build_lets_windows_run_gradlew_from_the_project(monkeypatch, tmp_pa
     assert all(env is not None and "NoDefaultCurrentDirectoryInExePath" not in env for env in envs)
     # no Gradle left running afterwards, holding files the next build needs to replace
     assert all("-Dorg.gradle.daemon=false" in env["GRADLE_OPTS"] for env in envs)
+    # Bubblewrap signs the app bundle with a bare "jarsigner", which lives in the JDK
+    assert all(env["PATH"].split(build.os.pathsep)[0] == str(tmp_path / "jdk" / "bin") for env in envs)

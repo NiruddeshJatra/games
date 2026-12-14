@@ -69,3 +69,71 @@ def test_vs_computer_is_always_two_players(app):
     assert not any("players" in b.label or "snakes" in b.label for b in app.buttons)
     app.start("cpu", "easy")
     assert app.match.players == 2
+
+
+# ---------------------------------------------------------------- the solo campaign
+
+def _labels(app):
+    return [b.label for b in app.buttons]
+
+
+def test_campaign_menu_shows_ten_levels_with_only_the_first_open(app):
+    assert _labels(app)[0] == "campaign"
+    app.press(app.buttons[0])
+    assert app.scene == "campaign"
+    assert _labels(app)[:10] == [str(k) for k in range(1, 11)] and _labels(app)[-1] == "back"
+    app.press(app.buttons[1])                       # level 2 is still locked
+    assert app.scene == "campaign" and app.message
+    app.draw()
+    app.press(app.buttons[0])
+    assert app.scene == "play" and app.match.mode == "solo" and app.match.level == 0
+
+
+def _clear(app):
+    run = app.match.run
+    while not run.done:
+        s = run.state["snakes"]["1"]
+        s["body"] = [[5, 15], [4, 15], [3, 15]]
+        s["dir"] = s["next"] = [1, 0]
+        run.state["food"] = [[6, 15]]
+        app.update(0.05)
+
+
+def test_clearing_a_level_saves_its_stars_and_opens_the_next(app):
+    app.start("solo", 0)
+    app.match.count = 0
+    app.update(0.01)                                # countdown over
+    _clear(app)
+    m = app.match
+    assert m.phase == "over" and m.run.done == "clear"
+    assert app.data["stars"]["1"] >= 1 and store.load()["stars"]["1"] == app.data["stars"]["1"]
+    assert app.burst                                # stars fly
+    app.draw()
+    app.key(pg.K_RETURN)
+    assert app.match.level == 1 and app.match.phase == "count"
+
+
+def test_a_crash_shakes_flashes_and_the_next_tap_retries_the_level(app):
+    app.start("solo", 2)
+    m = app.match
+    m.count = 0
+    app.update(0.01)
+    s = m.run.state["snakes"]["1"]
+    s["body"] = [[29, 15], [28, 15], [27, 15]]
+    s["dir"] = s["next"] = [1, 0]
+    m.run.state["food"] = [[0, 0]]
+    app.update(0.3)
+    assert m.phase == "over" and app.shake and app.flash
+    assert "2" not in app.data["stars"] and "3" not in app.data["stars"]
+    app.draw()
+    app.key(pg.K_RETURN)
+    assert app.match.level == 2 and app.match.run.done is None
+
+
+def test_clearing_the_last_level_goes_back_to_the_level_grid(app):
+    app.start("solo", 9)
+    app.match.count = 0
+    app.update(0.01)
+    _clear(app)
+    app.key(pg.K_RETURN)
+    assert app.scene == "campaign"

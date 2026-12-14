@@ -11,11 +11,13 @@ import sys
 WEB = sys.platform == "emscripten"
 OUTCOMES = ("win", "draw", "loss")
 VOLUMES = {"master": 1.0, "sfx": 1.0, "music": 0.6}
+MAX_STARS = 3
 
 
 def defaults(levels):
     return {"sound": True, "volumes": dict(VOLUMES), "streak": 0, "best_streak": 0,
-            "record": {level: dict.fromkeys(OUTCOMES, 0) for level in levels}}
+            "record": {level: dict.fromkeys(OUTCOMES, 0) for level in levels},
+            "stars": {}}                     # best stars (1-3) per cleared level of a game's campaign
 
 
 def user_path(filename):
@@ -43,6 +45,10 @@ def _merge(saved, levels):
     for key in ("streak", "best_streak"):
         if _count(saved.get(key)):
             data[key] = saved[key]
+    stars = saved.get("stars")
+    if isinstance(stars, dict):
+        data["stars"] = {k: n for k, n in stars.items()
+                         if isinstance(k, str) and _count(n) and 1 <= n <= MAX_STARS}
     record = saved.get("record")
     if isinstance(record, dict):
         for level in levels:
@@ -90,3 +96,16 @@ def record(data, level, outcome):
     data["streak"] = data["streak"] + 1 if outcome == "win" else 0
     data["best_streak"] = max(best, data["streak"])
     return data["streak"] > best
+
+
+def award(data, level, stars):
+    """Keep the best stars for a campaign level. True if this run beat it."""
+    if stars <= data["stars"].get(level, 0):
+        return False
+    data["stars"][level] = stars
+    return True
+
+
+def unlocked(data, order, k):
+    """A campaign level is open once the one before it has been cleared."""
+    return k == 0 or data["stars"].get(order[k - 1], 0) > 0

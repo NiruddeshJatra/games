@@ -65,3 +65,31 @@ def test_damaged_volumes_fall_back(tmp_path):
     path = tmp_path / "save.json"
     path.write_text(json.dumps({"volumes": {"master": "loud", "music": 7, "sfx": 0.5, "x": 1}}))
     assert load(path)["volumes"] == {"master": 1.0, "sfx": 0.5, "music": 0.6}
+
+
+def test_stars_per_level_keep_the_best_and_survive_a_save(tmp_path):
+    path = str(tmp_path / "save.json")
+    data = store.load("k", LEVELS, path)
+    assert data["stars"] == {}
+    assert store.award(data, "1", 2) is True
+    assert store.award(data, "1", 1) is False            # a worse run never lowers it
+    assert store.award(data, "1", 2) is False
+    assert store.award(data, "1", 3) is True
+    store.save("k", data, path)
+    assert store.load("k", LEVELS, path)["stars"] == {"1": 3}
+
+
+def test_damaged_stars_are_ignored(tmp_path):
+    path = tmp_path / "save.json"
+    path.write_text(json.dumps({"stars": {"1": 2, "2": 9, "3": -1, "4": "x", "5": True}}))
+    assert store.load("k", LEVELS, str(path))["stars"] == {"1": 2}
+    path.write_text(json.dumps({"stars": [1, 2]}))
+    assert store.load("k", LEVELS, str(path))["stars"] == {}
+
+
+def test_a_level_opens_once_the_one_before_it_is_cleared():
+    data = store.defaults(LEVELS)
+    order = ["1", "2", "3"]
+    assert [store.unlocked(data, order, k) for k in range(3)] == [True, False, False]
+    store.award(data, "1", 1)
+    assert [store.unlocked(data, order, k) for k in range(3)] == [True, True, False]

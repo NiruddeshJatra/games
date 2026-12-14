@@ -8,7 +8,7 @@ import pygame as pg
 
 from engine.sound import Mixer
 
-from . import logic, look, store
+from . import campaign, logic, look, store
 from .look import ACCENT, CELL, H, INK as PEN, PAPER, PENCIL, RED, W
 from .online import ONLINE_SCENES, OnlineMixin
 from .ui import ARROWS, BOARD, OK_KEYS, PAD, WEB, Button, Screen, pad_at, pad_rect, swipe
@@ -17,6 +17,8 @@ LEVELS = [("easy", "Easy", "wanders off now and then"),
           ("medium", "Medium", "heads straight for the food"),
           ("hard", "Hard", "never boxes itself in")]
 HOW_TO = ["Steer your snake to the food. Every bite makes it longer.",
+          "Campaign: eat enough food to clear each of 10 levels. Stars for clearing it, for beating "
+          "the par time, and for also catching every blinking bonus.",
           "Hit a wall, yourself or another snake and you crash. Two heads meeting both crash.",
           "Last snake moving wins the round. After 2 minutes the longest snake still moving wins.",
           "Each player has a pattern: solid, hollow, striped or dotted. Yours is shown at the top.",
@@ -39,8 +41,9 @@ START_TAP = 1.0
 
 class Match:
     def __init__(self, mode, level, players=2):
-        self.mode, self.level, self.players = mode, level, players   # mode: "cpu" or "online"
+        self.mode, self.level, self.players = mode, level, players   # mode: "cpu", "solo" or "online"
         self.state = None
+        self.run = None                         # solo: the campaign level being played
         self.you = 1
         self.phase = "count"                    # count, play, over (online: also joining)
         self.count = 3.0                        # countdown seconds
@@ -77,7 +80,8 @@ class App(OnlineMixin):
         self.hovering = False
         self.rng = random.Random()
         self.running, self.paused = True, False
-        self.now, self.shake = 0.0, 0.0
+        self.now, self.shake, self.flash = 0.0, 0.0, 0.0
+        self.burst = []                                 # stars flying after a cleared level: [x, y, vx, vy, life]
         self.match = None
         self.confirm_reset = False
         self.players = 2                                # 2, 3 or 4, chosen before a match
@@ -91,6 +95,7 @@ class App(OnlineMixin):
     def _make_art(self):
         self.arrow = pg.Surface((46, 40), pg.SRCALPHA)
         pg.draw.polygon(self.arrow, PEN, [(10, 8), (36, 20), (10, 32)])
+        self.no_arrow = pg.Surface((1, 1), pg.SRCALPHA)
         self.pause_icon = pg.Surface((48, 48), pg.SRCALPHA)
         pg.draw.rect(self.pause_icon, PEN, (6, 6, 36, 36), 3)
         pg.draw.rect(self.pause_icon, PEN, (17, 15, 5, 18))
@@ -117,14 +122,21 @@ class App(OnlineMixin):
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
         elif scene == "menu":
-            items = [("play vs computer", lambda: self.go("levels")),
+            items = [("campaign", lambda: self.go("campaign")),
+                     ("play vs computer", lambda: self.go("levels")),
                      ("play online", self.open_online),
                      ("leaderboard", lambda: self.go("leaderboard")),
                      ("how to play", lambda: self.go("howto")),
                      ("settings", lambda: self.go("settings")),
                      ("credits", lambda: self.go("credits"))]
-            self.buttons = [Button(label, (300, 300 + k * 64), action, size=(330, 50), seed=k + 1)
+            self.buttons = [Button(label, (300, 292 + k * 56), action, size=(330, 44), seed=k + 1)
                             for k, (label, action) in enumerate(items)]
+        elif scene == "campaign":
+            self.buttons = [Button(str(k + 1), (175 + (k % 2) * 250, 214 + (k // 2) * 92),
+                                   lambda k=k: self.open_level(k), size=(230, 76),
+                                   sub=campaign.LEVELS[k]["name"], seed=60 + k)
+                            for k in range(len(campaign.LEVELS))]
+            self.buttons.append(back)
         elif scene == "levels":
             self.buttons = []                      # vs computer is always one-on-one
             for k, (level, label, about) in enumerate(LEVELS):
@@ -142,6 +154,12 @@ class App(OnlineMixin):
         else:
             self.buttons = []
 
+    def open_level(self, k):
+        if store.unlocked(self.data, ORDER, k):
+            self.start("solo", k)
+        else:
+            self.message = f"clear level {k} first"
+
     def player_buttons(self, y, scene):
         """The "2 / 3 / 4 players" choice: three small buttons in a row."""
         def pick(k):
@@ -155,15 +173,16 @@ class App(OnlineMixin):
         old = self.match
         if old and old.chan:
             old.chan.close()
-        self.match = Match(mode, level, 2 if mode == "cpu" else players or self.players)   # vs computer: one-on-one
+        count = 1 if mode == "solo" else 2 if mode == "cpu" else players or self.players   # vs computer: one-on-one
+        self.match = Match(mode, level, count)
         self.paused, self.confirm_leave = False, False
         if mode == "online":
             self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
                                   Button("leave match", (300, 430), self.leave_match, size=(420, 58), seed=44)]
         else:
             self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
-                                  Button("restart match", (300, 430), lambda: self.start(mode, level, players),
-                                         seed=42),
+                                  Button("restart level" if mode == "solo" else "restart match", (300, 430),
+                                         lambda: self.start(mode, level, players), seed=42),
                                   Button("main menu", (300, 510), self.quit_match, seed=43)]
             self.begin_round()
         self.go("play")
@@ -204,7 +223,11 @@ class App(OnlineMixin):
 
     def begin_round(self):
         m = self.match
-        m.state = logic.new_game(m.players, self.rng)
+        if m.mode == "solo":
+            m.run = campaign.Run(m.level, self.rng)
+            m.state = m.run.state
+        else:
+            m.state = logic.new_game(m.players, self.rng)
         m.phase, m.count, m.clock, m.acc, m.result = "count", 3.0, logic.TIME_LIMIT, 0.0, None
         self.sounds.play("click")
 
@@ -265,8 +288,49 @@ class App(OnlineMixin):
 
     def next_round(self):
         m = self.match
+        if m.mode == "solo" and m.run.done == "clear":
+            if m.level + 1 < len(campaign.LEVELS):
+                self.start("solo", m.level + 1)
+            else:
+                self.paused, self.match = False, None
+                self.go("campaign")
+            return
         m.round += 1
         self.begin_round()
+
+    def play_solo(self, dt):
+        """A campaign level: the run moves the snake; here it gets its sounds and its ending."""
+        m = self.match
+        for event in m.run.update(dt, self.rng):
+            if event in ("eat", "bonus"):
+                self.sounds.play("eat")
+            elif event == "crash":
+                self.sounds.play("lose")
+                self.shake, self.flash = 0.35, 0.25
+                vibrate(180)
+        if m.run.done:
+            self.finish_level()
+
+    def finish_level(self):
+        m, run = self.match, self.match.run
+        m.phase, m.hint = "over", ""
+        if run.done == "crash":
+            m.banner = "crashed"
+            m.hint = f"{run.eaten} of {run.goal} eaten - tap or press Enter to try again"
+            return
+        stars = run.stars()
+        m.banner = "level clear!"
+        better = store.award(self.data, ORDER[m.level], stars)
+        store.save(self.data)
+        self.sounds.play("win")
+        last = m.level + 1 == len(campaign.LEVELS)
+        m.hint = ("new best! " if better else "") + ("that was the last level" if last else
+                                                     "tap or press Enter for the next level")
+        for k in range(28):
+            angle = k * math.tau / 28
+            speed = self.rng.uniform(120, 260)
+            self.burst.append([300.0, float(BOARD.centery), math.cos(angle) * speed,
+                               math.sin(angle) * speed - 80, self.rng.uniform(0.7, 1.2)])
 
     def press(self, button):
         if button.action == self.toggle_sound:
@@ -281,6 +345,13 @@ class App(OnlineMixin):
         self.first_tap = max(0.0, self.first_tap - dt)
         self.sounds.update(dt)
         self.shake = max(0.0, self.shake - dt)
+        self.flash = max(0.0, self.flash - dt)
+        for p in self.burst:
+            p[0] += p[2] * dt
+            p[1] += p[3] * dt
+            p[3] += 300 * dt                         # they fall back down
+            p[4] -= dt
+        self.burst = [p for p in self.burst if p[4] > 0]
         self.update_online(dt)
         m = self.match
         online = self.scene == "play" and m is not None and m.mode == "online"
@@ -295,6 +366,8 @@ class App(OnlineMixin):
             if m.count <= 0:
                 m.phase = "play"
                 self.sounds.play("click")
+        elif m.phase == "play" and m.mode == "solo":
+            self.play_solo(dt)
         elif m.phase == "play":
             me_alive = m.state["snakes"]["1"]["alive"]
             m.acc += dt * (1 if me_alive else 2)           # once you crash, the rest plays out faster
@@ -421,8 +494,17 @@ class App(OnlineMixin):
             self.draw_online_page()
         else:
             self.draw_page()
+        arrow = self.no_arrow if self.scene == "campaign" else self.arrow   # two columns: no room beside them
         for k, button in enumerate(self.active_buttons()):
-            button.draw(c, k == self.focus, self.arrow)
+            button.draw(c, k == self.focus, arrow)
+        if self.scene == "campaign":
+            self.draw_level_marks()
+        for x, y, _, _, life in self.burst:
+            star(c, (x, y), 9, look.mix(PAPER, PEN, min(1.0, life)))
+        if self.flash:
+            veil = pg.Surface((W, H), pg.SRCALPHA)
+            veil.fill((*PEN, int(150 * self.flash / 0.25)))
+            c.blit(veil, (0, 0))
         shake = (0, 0)
         if self.shake:
             shake = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
@@ -437,6 +519,11 @@ class App(OnlineMixin):
             self.blit_text("SNAKE", 96, (300, 170), kind="title")
             self.blit_text("for up to four", 26, (300, 236), PENCIL)
             self.blit_text(self._record_line(), 20, (300, 704), PENCIL)
+        elif scene == "campaign":
+            self.blit_text("campaign", 60, (300, 80), kind="title")
+            total = sum(self.data["stars"].values())
+            self.blit_text(self.message or f"{total} of {3 * len(campaign.LEVELS)} stars", 22, (300, 138),
+                           RED if self.message else PENCIL)
         elif scene == "levels":
             self.blit_text("pick your rival", 52, (300, 110), kind="title")
             self.blit_text("one computer snake", 24, (300, 252), PENCIL)
@@ -461,6 +548,20 @@ class App(OnlineMixin):
                     self.blit_text(words, size, (300, y), color, kind)
                 y += size + 18
 
+    def draw_level_marks(self):
+        """Each level's best stars in its corner, or a padlock while it is closed."""
+        c = self.canvas
+        for k, button in enumerate(self.buttons[:len(campaign.LEVELS)]):
+            r = button.rect
+            if not store.unlocked(self.data, ORDER, k):
+                body = pg.Rect(r.right - 30, r.top + 14, 18, 14)
+                pg.draw.arc(c, PENCIL, (body.left + 3, body.top - 9, 12, 16), 0, math.pi, 2)
+                pg.draw.rect(c, PENCIL, body)
+                continue
+            got = self.data["stars"].get(ORDER[k], 0)
+            for i in range(3):
+                star(c, (r.right - 20 - (2 - i) * 18, r.top + 16), 7, PEN if i < got else PENCIL, filled=i < got)
+
     def _record_line(self):
         totals = {o: sum(row[o] for row in self.data["record"].values()) for o in store.OUTCOMES}
         if not any(totals.values()):
@@ -471,6 +572,8 @@ class App(OnlineMixin):
         m = self.match
         if m.mode == "online":
             self.draw_online_header()
+        elif m.mode == "solo":
+            self.draw_solo_header()
         else:
             self.draw_header()
         self.draw_board()
@@ -492,6 +595,15 @@ class App(OnlineMixin):
         st = m.state
         if not st:
             return
+        for wx, wy in st["walls"]:
+            r = pg.Rect(BOARD.left + wx * CELL, BOARD.top + wy * CELL, CELL, CELL)
+            pg.draw.rect(c, PENCIL, r)
+            pg.draw.rect(c, PEN, r, 1)
+        run = m.run
+        if run and run.bonus and (run.bonus_left > 1.5 or int(self.now * 8) % 2):   # blinks faster as it fades
+            bx = BOARD.left + run.bonus[0] * CELL + CELL // 2
+            by = BOARD.top + run.bonus[1] * CELL + CELL // 2
+            star(c, (bx, by), CELL // 2 + 1, PEN)
         for fx, fy in st["food"]:
             look.food(c, BOARD.left + fx * CELL, BOARD.top + fy * CELL, self.now)
         for seat, s in st["snakes"].items():
@@ -535,6 +647,22 @@ class App(OnlineMixin):
         self.blit_text(f"round {m.round}", 22, (80, 50), PENCIL)
         self.draw_clock(m.clock)
 
+    def draw_solo_header(self):
+        m = self.match
+        run = m.run
+        self.canvas.blit(self.pause_icon, (276, 26))
+        self.blit_text(f"level {m.level + 1}", 22, (80, 40), PENCIL)
+        self.blit_text(campaign.LEVELS[m.level]["name"], 20, (80, 64), PEN)
+        left = math.floor(run.elapsed)
+        over = run.elapsed > run.par
+        self.blit_text(f"{left // 60}:{left % 60:02d}", 30, (526, 44), RED if over else PEN, "title")
+        self.blit_text(f"par {run.par // 60}:{run.par % 60:02d}", 18, (526, 72), PENCIL)
+        self.blit_text(f"food {run.eaten} / {run.goal}", 30, (300, 112), PEN, "title")
+        if run.bonus:
+            self.blit_text(f"bonus! {math.ceil(run.bonus_left)}s", 20, (300, 144), RED)
+        elif run.bonus_shown:
+            self.blit_text(f"bonus caught {run.bonus_got} / {run.bonus_shown}", 18, (300, 144), PENCIL)
+
     def draw_clock(self, seconds):
         left = max(0, math.ceil(seconds))
         self.blit_text(f"{left // 60}:{left % 60:02d}", 30, (526, 50), RED if left <= 10 else PEN, "title")
@@ -572,10 +700,36 @@ class App(OnlineMixin):
 
     def draw_footer(self):
         m = self.match
-        if m.phase == "over":
+        if m.phase == "over" and m.mode == "solo":
+            self.draw_banner(m.banner, "", m.hint)
+            if m.run.done == "clear":
+                got = m.run.stars()
+                for i in range(3):
+                    star(self.canvas, (300 + (i - 1) * 40, BOARD.centery + 12), 15, PEN, filled=i < got)
+        elif m.phase == "over":
             self.draw_banner(m.banner, m.hint or "tap or press Enter for the next round")
         elif m.phase == "play" and not m.state["snakes"]["1"]["alive"]:
             self.blit_text("you crashed: watching the rest", 22, (300, BOARD.bottom - 20), PEN)
+
+
+ORDER = [str(k + 1) for k in range(len(campaign.LEVELS))]   # campaign levels as the save file names them
+
+
+def star(surf, center, radius, color, filled=True):
+    x, y = center
+    pts = [(x + math.sin(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45),
+            y - math.cos(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45)) for k in range(10)]
+    pg.draw.polygon(surf, color, pts, 0 if filled else 2)
+
+
+def vibrate(ms):
+    """A short buzz on phones (browsers that allow it); nothing elsewhere."""
+    if WEB:
+        try:
+            import platform
+            platform.window.navigator.vibrate(ms)
+        except Exception:      # noqa: BLE001 (no vibration is fine)
+            pass
 
 
 async def main():

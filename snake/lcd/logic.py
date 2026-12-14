@@ -19,20 +19,24 @@ STARTS = [([7, 7], [1, 0]), ([22, 22], [-1, 0]), ([22, 7], [0, 1]), ([7, 22], [0
 PATTERNS = ("solid", "hollow", "striped", "dotted")   # in seat order
 
 
-def new_game(players, rng=random):
+def new_game(players, rng=random, walls=()):
     snakes = {}
     for k in range(players):
         (hx, hy), (dx, dy) = STARTS[k]
         body = [[hx - dx * i, hy - dy * i] for i in range(START_LEN)]
         snakes[str(k + 1)] = {"body": body, "dir": [dx, dy], "next": [dx, dy], "alive": True, "grow": 0}
-    state = {"size": SIZE, "snakes": snakes, "food": [], "tick": 0}
+    state = {"size": SIZE, "snakes": snakes, "food": [], "tick": 0, "walls": [list(w) for w in walls]}
     add_food(state, rng)                  # one food at a time, however many snakes
     return state
 
 
+def walls(state):
+    return {tuple(w) for w in state.get("walls", ())}
+
+
 def blocked(state):
-    """Cells taken by living snakes."""
-    return {tuple(c) for s in state["snakes"].values() if s["alive"] for c in s["body"]}
+    """Cells taken by living snakes and walls."""
+    return {tuple(c) for s in state["snakes"].values() if s["alive"] for c in s["body"]} | walls(state)
 
 
 def add_food(state, rng=random):
@@ -63,9 +67,10 @@ def step(state, rng=random):
         else:
             s["body"].pop()
     dead = set()
+    wall = walls(state)
     for k, head in heads.items():
         x, y = head
-        if not (0 <= x < n and 0 <= y < n):
+        if not (0 <= x < n and 0 <= y < n) or (x, y) in wall:
             dead.add(k)
             continue
         for j, other in live.items():
@@ -101,7 +106,7 @@ def winner(state, time_up):
 
 def _free_cells(state, seat):
     """Cells a snake may move into next step (tails that will move count as free)."""
-    taken = set()
+    taken = walls(state)
     for s in state["snakes"].values():
         if s["alive"]:
             body = s["body"] if s["grow"] else s["body"][:-1]

@@ -4,7 +4,7 @@
     .venv\\Scripts\\pip install pygame==2.6.1 pygbag==0.9.3 pyinstaller pillow pytest
     .venv\\Scripts\\python build.py tic-tac-toe          (web version  -> dist/<name>/)
     .venv\\Scripts\\python build.py --exe tic-tac-toe    (Windows app  -> desktop/<Name>.exe)
-    .venv\\Scripts\\python build.py --shortcut tic-tac-toe   (double-click icon in the game folder)
+    .venv\\Scripts\\python build.py --shortcut tic-tac-toe   (double-click icon in E:\\Projects\\Game Shortcuts)
 
 Each folder in dist/ is a complete web page: upload it anywhere and open its
 index.html. The page downloads Python itself from pygame-web.github.io, so it
@@ -140,7 +140,9 @@ def make_shortcut(name):
         draw_icon(name, folder, Path(temp) / "icon.png")
         Image.open(Path(temp) / "icon.png").save(folder / "icon.ico", sizes=[(s, s) for s in (16, 32, 48, 256)])
     pythonw = Path(sys.base_prefix) / "pythonw.exe"
-    link = folder / f"{game['title']}.lnk"
+    shortcuts = PROJECTS / "Game Shortcuts"        # all games' icons in one folder, ready to copy to the desktop
+    shortcuts.mkdir(exist_ok=True)
+    link = shortcuts / f"{game['title']}.lnk"
     script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); "
               "$s.TargetPath = $env:PYW; $s.Arguments = 'main.py'; $s.WorkingDirectory = $env:DIR; "
               "$s.IconLocation = $env:ICO; $s.Save()")

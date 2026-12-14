@@ -22,6 +22,7 @@ DUCK = 0.35            # music level while ducked
 DUCK_IN, DUCK_OUT = 0.08, 0.6   # seconds to dip, seconds to come back
 VARIANCE = 0.15        # effects play up to this much quieter, at random
 UI = Path(__file__).parent / "sounds" / "ui"
+UI_GAIN = {"hover": 0.3, "click": 0.55, "back": 0.5, "toggle": 0.5, "confirm": 0.5}   # menus stay in the background
 KINDS = (".ogg", ".wav", ".mp3")
 
 
@@ -80,7 +81,8 @@ class Mixer:
         if channel is None:
             return None
         v = self.volumes
-        channel.set_volume(v["master"] * v["sfx"] * volume * (1 - self.rng.uniform(0, VARIANCE)))
+        gain = volume * UI_GAIN.get(name, 1.0) * (1 - self.rng.uniform(0, VARIANCE))
+        channel.set_volume(v["master"] * v["sfx"] * gain)
         self._playing[name] = live + [channel]
         return channel
 

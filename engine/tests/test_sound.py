@@ -166,3 +166,16 @@ def test_mixer_without_audio_device_is_silent(monkeypatch):
     assert m.play("tap") is None
     m.music("menu")
     m.update(0.1)
+
+
+def test_menu_sounds_sit_quieter_than_game_sounds():
+    m = make({"hover": [tone()], "chalk": [tone()]})
+    try:
+        hover, chalk = m.play("hover"), m.play("chalk")
+        assert hover.get_volume() <= sound.UI_GAIN["hover"] + 0.01 < chalk.get_volume()
+    finally:
+        pg.mixer.stop()
+
+
+def test_shared_menu_sounds_ship_with_the_engine():
+    assert {"hover", "click", "back", "toggle", "confirm"} <= set(sound.load_bank(sound.UI))

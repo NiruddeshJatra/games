@@ -7,3 +7,7 @@ __pycache__/
 icon.ico
 *.lnk
 .superpowers/
+dist-android/
+android/*/*
+!android/*/twa-manifest.json
+*.keystore

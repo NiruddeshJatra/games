@@ -5,6 +5,14 @@
     .venv\\Scripts\\python build.py tic-tac-toe          (web version  -> dist/<name>/)
     .venv\\Scripts\\python build.py --exe tic-tac-toe    (Windows app  -> desktop/<Name>.exe)
     .venv\\Scripts\\python build.py --shortcut tic-tac-toe   (double-click icon in E:\\Projects\\Game Shortcuts)
+    .venv\\Scripts\\python build.py --apk-key            (once: the signing key for the Android apps)
+    .venv\\Scripts\\python build.py --apk                (Android apps -> dist-android/<name>.apk)
+
+The Android apps are Trusted Web Activities made with Bubblewrap (npm i -g @bubblewrap/cli; it
+needs Java 17 and the Android SDK, set in ~/.bubblewrap/config.json): each opens its game's page
+on the site full screen, so every web update reaches the app with no app update. The site proves
+it owns the apps with /.well-known/assetlinks.json (written next to the apks; it goes in the
+portfolio's public/.well-known/). Keep the signing key backed up: without it the apps can't be updated.
 
 Each folder in dist/ is a complete web page: upload it anywhere and open its
 index.html. The page downloads Python itself from pygame-web.github.io, so it
@@ -202,6 +210,84 @@ def add_install_files(name):
     (out / "sw.js").write_text(worker, encoding="utf-8")
 
 
+SITE = "niruddeshjatra.space"
+APK_KEY = Path.home() / ".android-keys" / "niruddeshjatra-games.keystore"   # never in the repo
+APK_KEY_ALIAS = "games"
+APK_VERSION = ("1.0.0", 1)          # the app shell only; the game itself updates on the site
+
+
+def apk_manifest(name):
+    """Bubblewrap's description of the Android app for one game."""
+    game, page = GAMES[name], f"https://{SITE}/games/{name}/"
+    return {
+        "packageId": "space.niruddeshjatra." + name.replace("-", ""),
+        "host": SITE, "startUrl": f"/games/{name}/", "fullScopeUrl": page,
+        "name": game["title"], "launcherName": game["title"],
+        "display": "fullscreen", "orientation": "portrait",
+        "themeColor": game["page"], "themeColorDark": game["page"],
+        "navigationColor": game["page"], "navigationColorDark": game["page"],
+        "navigationDividerColor": game["page"], "navigationDividerColorDark": game["page"],
+        "backgroundColor": game["page"],
+        "iconUrl": page + "icon-512.png", "webManifestUrl": page + "manifest.webmanifest",
+        "enableNotifications": False, "enableSiteSettingsShortcut": False,
+        "fallbackType": "customtabs", "minSdkVersion": 24,
+        "appVersion": APK_VERSION[0], "appVersionName": APK_VERSION[0], "appVersionCode": APK_VERSION[1],
+        "signingKey": {"path": str(APK_KEY), "alias": APK_KEY_ALIAS},
+        "generatorApp": "bubblewrap-cli", "shortcuts": [], "features": {},
+    }
+
+
+def asset_links(fingerprint):
+    """The site's word that the apps signed with this key may show its pages full screen."""
+    return [{"relation": ["delegate_permission/common.handle_all_urls"],
+             "target": {"namespace": "android_app", "package_name": apk_manifest(g)["packageId"],
+                        "sha256_cert_fingerprints": [fingerprint]}} for g in GAMES]
+
+
+def jdk_tool(tool):
+    config = json.loads((Path.home() / ".bubblewrap" / "config.json").read_text(encoding="utf-8"))
+    return str(Path(config["jdkPath"]) / "bin" / tool)
+
+
+def make_apk_key():
+    """Once: the key every app is signed with. keytool asks for its password; keep both safe."""
+    if APK_KEY.exists():
+        sys.exit(f"{APK_KEY} already exists; a new key would orphan the apps signed with it")
+    APK_KEY.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([jdk_tool("keytool"), "-genkeypair", "-keystore", str(APK_KEY), "-alias", APK_KEY_ALIAS,
+                    "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
+                    "-dname", f"CN={SITE}"], check=True)
+    print("signing key made:", APK_KEY, "- back it up (and its password) somewhere safe")
+
+
+def build_apk(name):
+    folder, out = HERE / "android" / name, HERE / "dist-android"
+    folder.mkdir(parents=True, exist_ok=True)
+    out.mkdir(exist_ok=True)
+    manifest = folder / "twa-manifest.json"
+    manifest.write_text(json.dumps(apk_manifest(name), indent=2), encoding="utf-8")
+    bubblewrap = shutil.which("bubblewrap") or sys.exit("Bubblewrap missing: npm i -g @bubblewrap/cli")
+    for step in (["update", "--skipVersionUpgrade"], ["build"]):
+        subprocess.run([bubblewrap, *step, f"--directory={folder}", f"--manifest={manifest}"], cwd=folder, check=True)
+    shutil.copy(folder / "app-release-signed.apk", out / f"{name}.apk")
+    print("built apk", name)
+
+
+def fingerprint_from(report):
+    """apksigner's SHA-256 line, written the way assetlinks.json wants it (AB:CD:...)."""
+    digest = next(line.rsplit(":", 1)[1].strip() for line in report.splitlines() if "SHA-256 digest" in line)
+    return ":".join(digest[k:k + 2] for k in range(0, len(digest), 2)).upper()
+
+
+def apk_fingerprint(apk):
+    """The SHA-256 of the key an apk is signed with."""
+    config = json.loads((Path.home() / ".bubblewrap" / "config.json").read_text(encoding="utf-8"))
+    tools = sorted((Path(config["androidSdkPath"]) / "build-tools").iterdir())[-1]
+    report = subprocess.run([str(tools / "apksigner.bat"), "verify", "--print-certs", str(apk)],
+                            capture_output=True, text=True, check=True, env={**os.environ, "JAVA_HOME": config["jdkPath"]}).stdout
+    return fingerprint_from(report)
+
+
 def build_exe(name):
     from PIL import Image
 
@@ -244,9 +330,20 @@ def make_shortcut(name):
 if __name__ == "__main__":
     args = sys.argv[1:]
     mode = next((a for a in args if a.startswith("--")), "--web")
-    build = {"--web": build_web, "--exe": build_exe, "--shortcut": make_shortcut}[mode]
+    if mode == "--apk-key":
+        make_apk_key()
+        sys.exit()
+    if mode == "--apk":                 # one password for all four, kept in this process only
+        import getpass
+        os.environ["BUBBLEWRAP_KEYSTORE_PASSWORD"] = os.environ["BUBBLEWRAP_KEY_PASSWORD"] = \
+            getpass.getpass("signing key password: ")
+    build = {"--web": build_web, "--exe": build_exe, "--shortcut": make_shortcut, "--apk": build_apk}[mode]
     for game in [a for a in args if not a.startswith("--")] or GAMES:
         build(game)
+    if mode == "--apk":                 # the site's half of the deal, for the portfolio's public/.well-known/
+        links = asset_links(apk_fingerprint(next((HERE / "dist-android").glob("*.apk"))))
+        (HERE / "dist-android" / "assetlinks.json").write_text(json.dumps(links, indent=2), encoding="utf-8")
+        print("wrote dist-android/assetlinks.json")
     if mode == "--web":                 # the bare address sends people to the games page on the portfolio
         (HERE / "dist").mkdir(exist_ok=True)
         (HERE / "dist" / "index.html").write_text(

@@ -47,7 +47,7 @@ GAMES = {
         "page": "#282e3a",              # the desk around the notebook page
         "note": ("#f8f6ee", "#262c46"),  # the "click to start" note: paper and pen
         "leave_out": ["Connecting Dots.py", "Connecting Dots.spec", "game", "get-pip.py", "icons", "sound",
-                      "tests", "venv_connecting_dots", "requirements.txt", "README.md", "icon.ico", "*.lnk"],
+                      "tests", "venv_connecting_dots", "README.md", "icon.ico", "*.lnk"],
     },
     "guess-the-number": {
         "folder": "guess-the-number",

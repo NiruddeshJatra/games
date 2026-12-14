@@ -2,13 +2,15 @@
 import asyncio
 import math
 import random
+from pathlib import Path
 
 import pygame as pg
+
+from engine.sound import Mixer
 
 from . import logic, paper, store
 from .online import ONLINE_SCENES, OnlineMixin
 from .paper import ACCENT, H, INK as PEN, PAPER, PENCIL, RED, W
-from .sound import Sounds
 from .ui import BOARD, INK, OK_KEYS, WEB, Button, Ink, Screen, box_rect, dot_pos, edge_at, edge_ends, gap
 
 LEVELS = [("easy", "Easy", "makes plenty of mistakes"),
@@ -26,7 +28,7 @@ CREDITS = [("Dots & Boxes, notebook edition", 34, PEN, "title"),
            ("", 14, PENCIL, "hand"),
            ("fonts: Caveat Brush and Patrick Hand", 24, PENCIL, "hand"),
            ("(SIL Open Font License)", 22, PENCIL, "hand"),
-           ("sounds: made in code", 24, PENCIL, "hand"),
+           ("sounds: ElevenLabs, and Kenney (CC0)", 24, PENCIL, "hand"),
            ("", 14, PENCIL, "hand"),
            ("more games at niruddeshjatra.space/games", 24, ACCENT, "hand")]
 
@@ -69,6 +71,8 @@ class Match:
 
 
 # ---------------------------------------------------------------- the app
+BACK_LABELS = ("back", "main menu", "leave match")   # these sound like going back
+
 
 class App(OnlineMixin):
     def __init__(self):
@@ -77,7 +81,8 @@ class App(OnlineMixin):
         self.base = paper.background()
         self.layer = pg.Surface((W, H), pg.SRCALPHA)   # pen drawn during a match
         self.data = store.load()
-        self.sounds = Sounds(self.data["sound"])
+        self.sounds = Mixer.create(Path(__file__).parent / "sounds", self.data["volumes"], self.data["sound"])
+        self.hovering = False
         self.rng = random.Random()
         self.ink = Ink()
         self.running, self.paused = True, False
@@ -202,6 +207,7 @@ class App(OnlineMixin):
 
     def toggle_sound(self):
         self.data["sound"] = self.sounds.enabled = not self.data["sound"]
+        self.sounds.play("toggle")
         store.save(self.data)
         self.buttons[0].label = self._sound_label()
 
@@ -272,7 +278,7 @@ class App(OnlineMixin):
             return
         if m.got:
             m.again_until = self.now + 1.2
-            self.sounds.play("win" if m.human_turn() else "tap")
+            self.sounds.play("win" if m.human_turn() else "click")
         else:
             m.turn = m.next_mark(m.turn)
         self.next_turn()
@@ -325,8 +331,18 @@ class App(OnlineMixin):
         if p >= 1:
             self.begin_round(fast=True)
 
+    def press(self, button):
+        if button.action == self.toggle_sound:
+            pass                                 # toggle_sound plays its own, once sound is on
+        elif button.label in BACK_LABELS:
+            self.sounds.play("back")
+        else:
+            self.sounds.play("click")
+        button.action()
+
     def update(self, dt):
         self.first_tap = max(0.0, self.first_tap - dt)
+        self.sounds.update(dt)
         self.shake = max(0.0, self.shake - dt)
         self.update_online(dt)
         m = self.match
@@ -376,7 +392,12 @@ class App(OnlineMixin):
     def pointer(self, pos):
         for k, button in enumerate(self.active_buttons()):
             if button.rect.collidepoint(pos):
-                self.focus = k
+                if k != self.focus or not self.hovering:
+                    self.sounds.play("hover")
+                self.focus, self.hovering = k, True
+                break
+        else:
+            self.hovering = False
         if self.scene == "play" and self.match:
             self.hover_edge, self.keyboard = edge_at(pos, self.match.n), False
 
@@ -387,8 +408,7 @@ class App(OnlineMixin):
             self.fields.focus = None
         for button in self.active_buttons():
             if button.rect.collidepoint(pos):
-                self.sounds.play("tap")
-                button.action()
+                self.press(button)
                 return
         if self.scene != "play" or self.paused:
             return
@@ -424,11 +444,12 @@ class App(OnlineMixin):
         if buttons:
             if key in (pg.K_UP, pg.K_LEFT):
                 self.focus = (self.focus - 1) % len(buttons)
+                self.sounds.play("hover")
             elif key in (pg.K_DOWN, pg.K_RIGHT, pg.K_TAB):
                 self.focus = (self.focus + 1) % len(buttons)
+                self.sounds.play("hover")
             elif key in OK_KEYS:
-                self.sounds.play("tap")
-                buttons[min(self.focus, len(buttons) - 1)].action()
+                self.press(buttons[min(self.focus, len(buttons) - 1)])
             elif key == pg.K_ESCAPE:
                 if self.paused:
                     self.resume()

@@ -380,7 +380,7 @@ class OnlineMixin:
                     self.shake = 0.2
                     m.phase, m.wait_until = "cracked", self.now + 2.4
                 else:
-                    self.sounds.play("tap")
+                    self.sounds.play("clunk")
                     m.phase, m.wait_until = "anim", self.now + 0.7
                 return
             if v["status"] == "over":

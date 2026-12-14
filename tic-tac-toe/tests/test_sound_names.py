@@ -13,5 +13,6 @@ def test_every_sound_the_game_plays_exists():
     pg.init()
     bank = {**sound.load_bank(sound.UI), **sound.load_bank(GAME / "sounds")}
     src = "".join(p.read_text(encoding="utf-8") for p in GAME.glob("*.py"))
-    used = set(re.findall(r'sounds\.play\("(\w+)"', src))
+    calls = re.findall(r'sounds\.play\((.*)', src)             # "win" if ... else "click" names two
+    used = {name for call in calls for name in re.findall(r'(?<!== )(?<!!= )(?<!\[)"(\w+)"', call)}
     assert used and used <= set(bank), sorted(used - set(bank))

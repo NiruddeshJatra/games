@@ -7,7 +7,8 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pygame as pg  # noqa: E402
 import pytest  # noqa: E402
 
-from tictactoe import game, net, store  # noqa: E402
+from tictactoe import game, store  # noqa: E402
+from engine import net  # noqa: E402
 
 
 def view(seats=3, you=2, turn=1, status="playing", board=None, winner=None, reason=None, outs=None, bots=()):

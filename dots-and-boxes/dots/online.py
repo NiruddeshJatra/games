@@ -10,9 +10,11 @@ import random
 
 import pygame as pg
 
-from . import paper, net
+from engine import net
+
+from . import paper
 from .paper import INK, PENCIL, RED, ACCENT
-from .textinput import Field, Fields
+from engine.textinput import Field, Fields
 from .ui import INK as COLOR, Button
 
 GAME = "dots"

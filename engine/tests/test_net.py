@@ -1,5 +1,5 @@
-from lcd import net
-from lcd.textinput import Field
+from engine import net
+from engine.textinput import Field
 
 
 def test_ok_reply_is_parsed():

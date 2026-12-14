@@ -3,7 +3,7 @@
 Desktop: pygame's own text input; click a box to type in it.
 Browser: a real (invisible) HTML <input> sits on top of each box, so a tap
 opens the phone's keyboard and password managers work. The game reads what
-is typed from it and draws the text itself, so it still looks like chalk.
+is typed from it and draws the text itself, so it still looks like the game around it.
 """
 import sys
 

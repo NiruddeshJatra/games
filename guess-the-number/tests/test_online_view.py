@@ -7,7 +7,8 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pygame as pg  # noqa: E402
 import pytest  # noqa: E402
 
-from safe import game, logic, net, store  # noqa: E402
+from safe import game, logic, store  # noqa: E402
+from engine import net  # noqa: E402
 
 
 def view(seats=2, you=1, turn=1, status="playing", state=None, winner=None, version=1):

@@ -10,9 +10,11 @@ import random
 
 import pygame as pg
 
-from . import look, net
+from engine import net
+
+from . import look
 from .look import INK, PENCIL, RED, ACCENT
-from .textinput import Field, Fields
+from engine.textinput import Field, Fields
 from .ui import Button
 
 GAME = "guess"

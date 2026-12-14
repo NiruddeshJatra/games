@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 
-from .net import KEY
+from engine.net import KEY
 
 WEB = sys.platform == "emscripten"
 HOST = "ntcwsxuzstbplroxswsr.supabase.co"

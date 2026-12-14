@@ -8,9 +8,11 @@ asks it about once a second what changed, and sends the player's moves.
 
 import pygame as pg
 
-from . import logic, look, net, rt
+from engine import net
+
+from . import logic, look, rt
 from .look import INK, PENCIL, RED, ACCENT
-from .textinput import Field, Fields
+from engine.textinput import Field, Fields
 from .ui import BOARD, Button
 
 GAME = "snake"

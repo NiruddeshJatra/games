@@ -8,7 +8,8 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pygame as pg  # noqa: E402
 import pytest  # noqa: E402
 
-from lcd import game, logic, net, rt, store  # noqa: E402
+from lcd import game, logic, rt, store  # noqa: E402
+from engine import net  # noqa: E402
 
 
 class FakeChannel:

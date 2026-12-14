@@ -82,6 +82,7 @@ def prepare(name, temp):
     skip = shutil.ignore_patterns(".*", "__pycache__", "build", "dist", "*.wav", "*.mp3", "*_best*.txt",
                                   *game["leave_out"])
     shutil.copytree(PROJECTS / game["folder"], copy, ignore=skip)
+    shutil.copytree(HERE / "engine", copy / "engine", ignore=shutil.ignore_patterns("__pycache__", "tests"))
     draw_icon(name, copy, copy / "icon.png")
     return copy
 

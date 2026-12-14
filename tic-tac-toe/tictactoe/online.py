@@ -10,9 +10,11 @@ import random
 
 import pygame as pg
 
-from . import chalk, net
+from engine import net
+
+from . import chalk
 from .chalk import CHALK, DIM, PINK, YELLOW
-from .textinput import Field, Fields
+from engine.textinput import Field, Fields
 from .ui import COLOR, Button, cell_center, grid_lines, mark_strokes, tally_stroke
 
 GAME = "tictactoe"

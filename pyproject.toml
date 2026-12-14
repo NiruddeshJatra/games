@@ -1,0 +1,3 @@
+[tool.pytest.ini_options]
+# the repo root is on the path, so every game can `import engine`
+pythonpath = ["."]

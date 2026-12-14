@@ -1,0 +1,2 @@
+Sound effects generated with ElevenLabs (elevenlabs.io), Sound Effects v2,
+then trimmed and levelled. Menu sounds come from engine/sounds/ui (Kenney, CC0).

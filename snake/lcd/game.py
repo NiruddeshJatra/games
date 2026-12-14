@@ -2,13 +2,15 @@
 import asyncio
 import math
 import random
+from pathlib import Path
 
 import pygame as pg
+
+from engine.sound import Mixer
 
 from . import logic, look, store
 from .look import ACCENT, CELL, H, INK as PEN, PAPER, PENCIL, RED, W
 from .online import ONLINE_SCENES, OnlineMixin
-from .sound import Sounds
 from .ui import ARROWS, BOARD, OK_KEYS, PAD, WEB, Button, Screen, pad_at, pad_rect, swipe
 
 LEVELS = [("easy", "Easy", "wanders off now and then"),
@@ -25,7 +27,7 @@ CREDITS = [("Snake, pocket LCD edition", 34, PEN, "title"),
            ("made by niruddeshjatra", 26, PEN, "hand"),
            ("", 12, PENCIL, "hand"),
            ("font: pygame's own, made blocky", 22, PENCIL, "hand"),
-           ("sounds: made in code", 22, PENCIL, "hand"),
+           ("sounds: ElevenLabs, and Kenney (CC0)", 22, PENCIL, "hand"),
            ("", 12, PENCIL, "hand"),
            ("more games at", 22, PENCIL, "hand"),
            ("niruddeshjatra.space/games", 22, ACCENT, "hand")]
@@ -62,6 +64,8 @@ class Match:
 
 
 # ---------------------------------------------------------------- the app
+BACK_LABELS = ("back", "main menu", "leave match")   # these sound like going back
+
 
 class App(OnlineMixin):
     def __init__(self):
@@ -69,7 +73,8 @@ class App(OnlineMixin):
         self.canvas = pg.Surface((W, H))
         self.base = look.background()
         self.data = store.load()
-        self.sounds = Sounds(self.data["sound"])
+        self.sounds = Mixer.create(Path(__file__).parent / "sounds", self.data["volumes"], self.data["sound"])
+        self.hovering = False
         self.rng = random.Random()
         self.running, self.paused = True, False
         self.now, self.shake = 0.0, 0.0
@@ -179,6 +184,7 @@ class App(OnlineMixin):
 
     def toggle_sound(self):
         self.data["sound"] = self.sounds.enabled = not self.data["sound"]
+        self.sounds.play("toggle")
         store.save(self.data)
         self.buttons[0].label = self._sound_label()
 
@@ -200,7 +206,7 @@ class App(OnlineMixin):
         m = self.match
         m.state = logic.new_game(m.players, self.rng)
         m.phase, m.count, m.clock, m.acc, m.result = "count", 3.0, logic.TIME_LIMIT, 0.0, None
-        self.sounds.play("tap")
+        self.sounds.play("click")
 
     def steer(self, d):
         m = self.match
@@ -262,8 +268,18 @@ class App(OnlineMixin):
         m.round += 1
         self.begin_round()
 
+    def press(self, button):
+        if button.action == self.toggle_sound:
+            pass                                 # toggle_sound plays its own, once sound is on
+        elif button.label in BACK_LABELS:
+            self.sounds.play("back")
+        else:
+            self.sounds.play("click")
+        button.action()
+
     def update(self, dt):
         self.first_tap = max(0.0, self.first_tap - dt)
+        self.sounds.update(dt)
         self.shake = max(0.0, self.shake - dt)
         self.update_online(dt)
         m = self.match
@@ -278,7 +294,7 @@ class App(OnlineMixin):
             m.count -= dt
             if m.count <= 0:
                 m.phase = "play"
-                self.sounds.play("tap")
+                self.sounds.play("click")
         elif m.phase == "play":
             me_alive = m.state["snakes"]["1"]["alive"]
             m.acc += dt * (1 if me_alive else 2)           # once you crash, the rest plays out faster
@@ -323,7 +339,12 @@ class App(OnlineMixin):
     def pointer(self, pos):
         for k, button in enumerate(self.active_buttons()):
             if button.rect.collidepoint(pos):
-                self.focus = k
+                if k != self.focus or not self.hovering:
+                    self.sounds.play("hover")
+                self.focus, self.hovering = k, True
+                break
+        else:
+            self.hovering = False
         if self.drag_from and self.scene == "play":
             d = swipe(self.drag_from, pos)
             if d:
@@ -337,8 +358,7 @@ class App(OnlineMixin):
             self.fields.focus = None
         for button in self.active_buttons():
             if button.rect.collidepoint(pos):
-                self.sounds.play("tap")
-                button.action()
+                self.press(button)
                 return
         if self.scene != "play" or self.paused:
             return
@@ -360,11 +380,12 @@ class App(OnlineMixin):
         if buttons:
             if key in (pg.K_UP, pg.K_LEFT):
                 self.focus = (self.focus - 1) % len(buttons)
+                self.sounds.play("hover")
             elif key in (pg.K_DOWN, pg.K_RIGHT, pg.K_TAB):
                 self.focus = (self.focus + 1) % len(buttons)
+                self.sounds.play("hover")
             elif key in OK_KEYS:
-                self.sounds.play("tap")
-                buttons[min(self.focus, len(buttons) - 1)].action()
+                self.press(buttons[min(self.focus, len(buttons) - 1)])
             elif key == pg.K_ESCAPE:
                 if self.paused:
                     self.resume()

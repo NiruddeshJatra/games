@@ -4,3 +4,6 @@ desktop/
 __pycache__/
 *.pyc
 .env*
+icon.ico
+*.lnk
+.superpowers/

@@ -22,12 +22,12 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PROJECTS = HERE.parent
+PROJECTS = HERE                  # each game is a folder of this repo, named like its web address
 
 # name in the web address: where the game lives and how its page looks
 GAMES = {
     "tic-tac-toe": {
-        "folder": "Tic-Tac-Toe-Pygame",
+        "folder": "tic-tac-toe",
         "title": "Tic Tac Toe",
         "exe": "TicTacToe",
         "size": (600, 800),
@@ -37,7 +37,7 @@ GAMES = {
         "leave_out": ["images", "sounds", "tests", "tic_tac_toe.py", "icon.ico", "*.lnk"],
     },
     "dots-and-boxes": {
-        "folder": "Connecting-Dots",
+        "folder": "dots-and-boxes",
         "title": "Dots & Boxes",
         "exe": "DotsAndBoxes",
         "size": (600, 800),
@@ -48,7 +48,7 @@ GAMES = {
                       "tests", "venv_connecting_dots", "requirements.txt", "README.md", "icon.ico", "*.lnk"],
     },
     "guess-the-number": {
-        "folder": "Guess-The-Number",
+        "folder": "guess-the-number",
         "title": "Guess the Number",
         "exe": "GuessTheNumber",
         "size": (600, 800),
@@ -58,7 +58,7 @@ GAMES = {
         "leave_out": ["Guess_The_Number.py", "game", "Icons", "sound", "tests", "README.md", "icon.ico", "*.lnk"],
     },
     "snake": {
-        "folder": "Snake-Game",
+        "folder": "snake",
         "title": "Snake",
         "exe": "Snake",
         "size": (600, 800),
@@ -140,7 +140,7 @@ def make_shortcut(name):
         draw_icon(name, folder, Path(temp) / "icon.png")
         Image.open(Path(temp) / "icon.png").save(folder / "icon.ico", sizes=[(s, s) for s in (16, 32, 48, 256)])
     pythonw = Path(sys.base_prefix) / "pythonw.exe"
-    shortcuts = PROJECTS / "Game Shortcuts"        # all games' icons in one folder, ready to copy to the desktop
+    shortcuts = HERE.parent / "Game Shortcuts"        # all games' icons in one folder, ready to copy to the desktop
     shortcuts.mkdir(exist_ok=True)
     link = shortcuts / f"{game['title']}.lnk"
     script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); "

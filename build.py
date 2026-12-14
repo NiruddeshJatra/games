@@ -81,9 +81,13 @@ def prepare(name, temp):
     """Copy the game into a temp folder (so the game folder stays clean) and draw its icon."""
     game = GAMES[name]
     copy = Path(temp) / name
-    skip = shutil.ignore_patterns(".*", "__pycache__", "build", "dist", "*.wav", "*.mp3", "*_best*.txt",
-                                  *game["leave_out"])
-    shutil.copytree(PROJECTS / game["folder"], copy, ignore=skip)
+    source = PROJECTS / game["folder"]
+    anywhere = shutil.ignore_patterns(".*", "__pycache__", "build", "dist", "*_best*.txt")
+    top = shutil.ignore_patterns(*game["leave_out"])          # old files sit at the game folder's top only
+
+    def skip(folder, names):
+        return anywhere(folder, names) | (top(folder, names) if Path(folder) == source else set())
+    shutil.copytree(source, copy, ignore=skip)
     shutil.copytree(HERE / "engine", copy / "engine", ignore=shutil.ignore_patterns("__pycache__", "tests"))
     draw_icon(name, copy, copy / "icon.png")
     return copy
@@ -175,13 +179,14 @@ def make_shortcut(name):
     print("made shortcut", link)
 
 
-args = sys.argv[1:]
-mode = next((a for a in args if a.startswith("--")), "--web")
-build = {"--web": build_web, "--exe": build_exe, "--shortcut": make_shortcut}[mode]
-for game in [a for a in args if not a.startswith("--")] or GAMES:
-    build(game)
-if mode == "--web":                 # the bare address sends people to the games page on the portfolio
-    (HERE / "dist").mkdir(exist_ok=True)
-    (HERE / "dist" / "index.html").write_text(
-        '<!doctype html><meta http-equiv="refresh" content="0; url=https://niruddeshjatra.space/games">'
-        '<a href="https://niruddeshjatra.space/games">niruddeshjatra.space/games</a>', encoding="utf-8")
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    mode = next((a for a in args if a.startswith("--")), "--web")
+    build = {"--web": build_web, "--exe": build_exe, "--shortcut": make_shortcut}[mode]
+    for game in [a for a in args if not a.startswith("--")] or GAMES:
+        build(game)
+    if mode == "--web":                 # the bare address sends people to the games page on the portfolio
+        (HERE / "dist").mkdir(exist_ok=True)
+        (HERE / "dist" / "index.html").write_text(
+            '<!doctype html><meta http-equiv="refresh" content="0; url=https://niruddeshjatra.space/games">'
+            '<a href="https://niruddeshjatra.space/games">niruddeshjatra.space/games</a>', encoding="utf-8")

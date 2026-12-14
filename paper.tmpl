@@ -36,18 +36,28 @@ async def custom_site():
     appdir.mkdir()
 
 
+    # pygbag downloads without cookies; send them to our own site, so the game
+    # also loads where the site needs a sign-in (a Vercel preview, for one)
+    platform.fopen.flags = platform.ffi({"redirect": "follow", "credentials": "same-origin"})
+
     # unpack filesystem from compressed archive into work dir
-    if platform.window.location.host.find('.itch.zone')>0:
-        import zipfile
-        async with platform.fopen("{{cookiecutter.archive}}.apk", "rb") as archive:
-            with zipfile.ZipFile(archive) as zip_ref:
-                zip_ref.extractall(appdir.as_posix())
-    else:
-        import tarfile
-        async with platform.fopen("{{cookiecutter.archive}}.tar.gz", "rb") as archive:
-            tar = tarfile.open(fileobj=archive, mode="r:gz")
-            tar.extractall(path=appdir.as_posix(), filter='tar')
-            tar.close()
+    try:
+        if platform.window.location.host.find('.itch.zone')>0:
+            import zipfile
+            async with platform.fopen("{{cookiecutter.archive}}.apk", "rb") as archive:
+                with zipfile.ZipFile(archive) as zip_ref:
+                    zip_ref.extractall(appdir.as_posix())
+        else:
+            import tarfile
+            async with platform.fopen("{{cookiecutter.archive}}.tar.gz", "rb") as archive:
+                tar = tarfile.open(fileobj=archive, mode="r:gz")
+                tar.extractall(path=appdir.as_posix(), filter='tar')
+                tar.close()
+    except Exception as e:
+        print("could not load the game:", e)
+        platform.window.infobox.innerText = "The game could not be loaded. Check your connection and reload the page."
+        platform.window.infobox.style.display = "block"
+        return
 
     # preloader will change to work dir and prepend it to sys.path
     platform.run_main(PyConfig, loaderhome= appdir / "assets", loadermain=None)
@@ -174,6 +184,7 @@ const LOADER_STEPS = [
     [10, "Still downloading the engine. A slow connection can take a minute."],
     [25, "Unpacking the engine and the game..."],
     [45, "Almost there. Thanks for waiting!"],
+    [120, "This is taking too long. Try reloading the page."],
 ];
 const loader_start = Date.now();
 const loader_timer = setInterval(function () {

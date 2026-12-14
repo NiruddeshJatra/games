@@ -1,68 +1,67 @@
-"""The vault: ten safes to crack on your own, higher or lower.
+"""The vault: ten code locks to crack on your own, the way the original game played.
 
-No pygame in here. Each safe has a dial from 1 to `hi`, a number of tries, and a
-par (three stars for cracking it in par or fewer). Some add a twist: the number
-moves by one every `moves` wrong guesses (the open range widens by one each side
-so it is still inside), the lit ring is switched off (`blind`), or a clock gives
-`clock` seconds a guess (run out and the try is spent).
+No pygame in here. Each lock hides a code of `digits` digits (never starting with
+0; with `repeats` a digit may come up more than once). Every guess is answered
+with golds (right digit, right place) and silvers (right digit, wrong place).
+Crack it before the tries run out; three stars for `par` tries or fewer. `clock`
+gives that many seconds a guess (run out and the try is spent).
 """
+from itertools import product
 
 
-def make(name, about, hi, tries, par, moves=0, blind=False, clock=0):
-    return {"name": name, "about": about, "hi": hi, "tries": tries, "par": par,
-            "moves": moves, "blind": blind, "clock": clock}
+def make(name, about, digits, tries, par, repeats=False, clock=0):
+    return {"name": name, "about": about, "digits": digits, "tries": tries, "par": par,
+            "repeats": repeats, "clock": clock}
 
 
 LEVELS = [
-    make("first safe", "a number from 1 to 10", 10, 5, 3),
-    make("a bigger dial", "1 to 20", 20, 6, 4),
-    make("fifty", "1 to 50", 50, 7, 5),
-    make("the full dial", "1 to 100", 100, 9, 6),
-    make("seven tries", "1 to 100, only 7 tries", 100, 7, 6),
-    make("it moves", "the number moves every 3 guesses", 50, 8, 5, moves=3),
-    make("blind dial", "the lit ring is off", 50, 7, 5, blind=True),
-    make("against the clock", "8 seconds a guess", 100, 9, 6, clock=8),
-    make("moving in the dark", "it moves, and the ring is off", 100, 9, 6, moves=3, blind=True),
-    make("the vault", "it moves, 8 seconds a guess", 100, 9, 6, moves=3, clock=8),
+    make("first lock", "2 digits, all different", 2, 10, 5),
+    make("double up", "2 digits, may repeat", 2, 10, 7, repeats=True),
+    make("three digits", "3 digits, all different", 3, 10, 6),
+    make("three, may repeat", "3 digits, may repeat", 3, 10, 7, repeats=True),
+    make("four digits", "4 digits, all different", 4, 12, 7),
+    make("against the clock", "3 digits, 20 seconds a guess", 3, 10, 6, clock=20),
+    make("fewer tries", "4 digits, only 8 tries", 4, 8, 6),
+    make("four, may repeat", "4 digits, may repeat", 4, 12, 8, repeats=True),
+    make("five digits", "5 digits, all different", 5, 12, 8),
+    make("the vault", "5 digits, may repeat", 5, 12, 9, repeats=True),
 ]
+
+_CODES = {}
+
+
+def codes(level):
+    """Every code this lock could hide (cached)."""
+    key = (level["digits"], level["repeats"])
+    if key not in _CODES:
+        _CODES[key] = ["".join(p) for p in product("0123456789", repeat=level["digits"])
+                       if p[0] != "0" and (level["repeats"] or len(set(p)) == len(p))]
+    return _CODES[key]
+
+
+def score(secret, guess):
+    """(golds, silvers) for a guess: each digit of the code is counted once."""
+    gold = sum(a == b for a, b in zip(secret, guess))
+    same = sum(min(secret.count(d), guess.count(d)) for d in set(guess))
+    return gold, same - gold
 
 
 def new_run(level, rng, secret=None):
-    return {"secret": rng.randint(1, level["hi"]) if secret is None else secret,
-            "lo": 1, "hi": level["hi"], "used": 0, "cracked": False, "moved": False, "log": []}
+    return {"secret": secret or rng.choice(codes(level)), "used": 0, "cracked": False, "log": []}
 
 
-def _miss(run, level, rng):
-    """A try spent without cracking it: maybe the number moves."""
+def guess(run, level, g):
+    hint = score(run["secret"], g)
     run["used"] += 1
-    run["moved"] = False
-    if level["moves"] and run["used"] % level["moves"] == 0:
-        top = level["hi"]
-        run["secret"] = max(1, min(top, run["secret"] + rng.choice((-1, 1))))
-        run["lo"], run["hi"] = max(1, run["lo"] - 1), min(top, run["hi"] + 1)
-        run["moved"] = True
+    run["log"].append((g, *hint))
+    run["cracked"] = hint[0] == level["digits"]
+    return hint
 
 
-def guess(run, level, g, rng):
-    """One guess: "up" (it's higher), "down" (lower) or "hit"."""
-    if g == run["secret"]:
-        run["used"] += 1
-        run["cracked"], run["moved"] = True, False
-        run["log"].append((g, "hit"))
-        return "hit"
-    result = "up" if g < run["secret"] else "down"
-    if result == "up":
-        run["lo"] = max(run["lo"], g + 1)
-    else:
-        run["hi"] = min(run["hi"], g - 1)
-    run["log"].append((g, result))
-    _miss(run, level, rng)
-    return result
-
-
-def too_slow(run, level, rng):
+def too_slow(run):
     """The clock ran out: the try is spent and nothing is learned."""
-    _miss(run, level, rng)
+    run["used"] += 1
+    run["log"].append((None, 0, 0))
 
 
 def over(run, level):
@@ -70,5 +69,5 @@ def over(run, level):
 
 
 def stars(used, level):
-    """Stars for cracking a safe in `used` tries (call only when it was cracked)."""
+    """Stars for cracking a lock in `used` tries (call only when it was cracked)."""
     return 3 if used <= level["par"] else 2 if used <= level["par"] + 2 else 1

@@ -16,7 +16,8 @@ from .ui import COLOR, DIAL, KEYS, OK_KEYS, RADIUS, WEB, Button, Screen, key_at,
 LEVELS = [("easy", "Easy", "spins the dial at random"),
           ("medium", "Medium", "splits the range, roughly"),
           ("hard", "Hard", "splits it exactly every time")]
-HOW_TO = ["The vault: ten safes to crack on your own. Guess, and the dial says higher or lower. "
+HOW_TO = ["The vault: ten code locks to crack on your own. Each guess gets a gold for every right "
+          "digit in the right place and a silver for every right digit in the wrong place. "
           "Crack it before the tries run out; fewer tries, more stars.",
           "Vs computer: the safe hides a number from 1 to 100. Take turns guessing it.",
           "After every guess the dial tells everyone: higher or lower. The lit numbers on the ring "
@@ -35,7 +36,8 @@ CREDITS = [("Guess the Number, safe-cracker edition", 30, PEN, "title"),
            ("", 12, PENCIL, "hand"),
            ("more games at niruddeshjatra.space/games", 22, ACCENT, "hand")]
 WORDS = {"up": "higher", "down": "lower", "hit": "cracked!"}
-VAULT_ORDER = [str(k + 1) for k in range(len(vault.LEVELS))]   # safes as the save file names them
+VAULT_ORDER = [str(k + 1) for k in range(len(vault.LEVELS))]   # locks as the save file names them
+GOLD, SILVER = (255, 198, 64), (200, 208, 218)
 
 
 # a tap that started the game reaches it in its first moment; one made during loading never does
@@ -57,7 +59,7 @@ class Match:
         self.pending = None                      # a computer match: the move being shown
         self.banner, self.hint, self.note = "", "", ""
         self.seat_names = {k: self.cpu_name(k) for k in range(1, players + 1)}
-        self.page = self.run = None               # the vault: this safe, and how cracking it is going
+        self.page = self.run = None               # the vault: this lock, and how cracking it is going
         self.clock_left = 0.0                     # the vault: seconds left for this guess
 
     def cpu_name(self, seat):
@@ -148,7 +150,7 @@ class App(OnlineMixin):
                             for k, (label, action) in enumerate(items)]
         elif scene == "vault":
             self.buttons = [Button(str(k + 1), (175 + (k % 2) * 250, 214 + (k // 2) * 92),
-                                   lambda k=k: self.open_safe(k), size=(230, 76),
+                                   lambda k=k: self.open_lock(k), size=(230, 76),
                                    sub=level["name"], seed=60 + k) for k, level in enumerate(vault.LEVELS)]
             self.buttons.append(back)
         elif scene == "levels":
@@ -168,11 +170,11 @@ class App(OnlineMixin):
         else:
             self.buttons = []
 
-    def open_safe(self, k):
+    def open_lock(self, k):
         if store.unlocked(self.data, VAULT_ORDER, k):
             self.start("vault", k)
         else:
-            self.message = f"crack safe {k} first"
+            self.message = f"crack lock {k} first"
 
     def player_buttons(self, y, scene):
         """The "2 / 3 / 4 players" choice: three small buttons in a row."""
@@ -192,7 +194,7 @@ class App(OnlineMixin):
                                   Button("leave match", (300, 430), self.leave_match, size=(420, 58), seed=44)]
         else:
             self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
-                                  Button("restart safe" if mode == "vault" else "restart match", (300, 430),
+                                  Button("restart lock" if mode == "vault" else "restart match", (300, 430),
                                          lambda: self.start(mode, level, players), seed=42),
                                   Button("main menu", (300, 510), self.quit_match, seed=43)]
             self.match.secret = self.rng.randint(logic.LOW, logic.HIGH)
@@ -200,7 +202,6 @@ class App(OnlineMixin):
             m = self.match
             m.page = vault.LEVELS[level]
             m.run = vault.new_run(m.page, self.rng)
-            self.sync_range()
         self.go("play")
         self.begin_round()
 
@@ -243,11 +244,6 @@ class App(OnlineMixin):
         self.turn_needle(100)
         self.sounds.play("clunk")
 
-    def sync_range(self):
-        """The vault keeps its own range; the dial draws the match's."""
-        m = self.match
-        m.state = dict(m.state, lo=m.run["lo"], hi=m.run["hi"])
-
     def next_turn(self):
         m = self.match
         if m.mode == "online":
@@ -275,14 +271,66 @@ class App(OnlineMixin):
         m.flash_color = m.colour(seat) if result != "hit" else ACCENT
         m.flash_until = self.now + (2.6 if result == "hit" else 2.0)
 
+    def submit_code(self):
+        """The vault: a whole code, gold and silver back."""
+        m = self.match
+        digits = m.page["digits"]
+        if len(m.entry) < digits:
+            m.note = f"the code has {digits} digits"
+            self.sounds.play("draw")
+            return
+        gold, silver = vault.guess(m.run, m.page, m.entry)
+        m.flash = (f"{m.entry}: cracked!" if m.run["cracked"]
+                   else f"{m.entry}: {gold} gold, {silver} silver")
+        m.flash_color, m.flash_until = ACCENT if m.run["cracked"] else PEN, self.now + 2.4
+        m.entry = ""
+        self.sounds.play("clunk")
+        m.phase, m.wait_until = "anim", self.now + 0.5
+
+    def after_code(self):
+        m = self.match
+        if vault.over(m.run, m.page):
+            self.finish_lock()
+        else:
+            self.next_turn()
+
+    def finish_lock(self):
+        m = self.match
+        m.phase, m.state = "over", dict(m.state, reveal={"secret": m.run["secret"]})
+        if not m.run["cracked"]:
+            m.banner, m.hint = "out of tries", "tap or press Enter to try this lock again"
+            self.sounds.play("lose")
+            return
+        stars = vault.stars(m.run["used"], m.page)
+        better = store.award(self.data, VAULT_ORDER[m.level], stars)
+        store.save(self.data)
+        m.banner = "cracked it!"
+        last = m.level + 1 == len(vault.LEVELS)
+        m.hint = (f"{m.run['used']} tries, {stars} star{'s' if stars > 1 else ''}"
+                  f"{' - a new best' if better else ''}. "
+                  + ("the vault is open!" if last else "tap for the next lock"))
+        self.sounds.play("win")
+        self.shake = 0.25
+
+    def next_lock(self):
+        m = self.match
+        if not m.run["cracked"]:
+            self.start("vault", m.level)
+        elif m.level + 1 < len(vault.LEVELS):
+            self.start("vault", m.level + 1)
+        else:
+            self.quit_match()
+            self.go("vault")
+
     def submit(self):
         m = self.match
         if m.phase != "play" or not m.entry:
             return
+        if m.mode == "vault":
+            self.submit_code()
+            return
         guess = int(m.entry)
         lo, hi = m.state["lo"], m.state["hi"]
-        if m.page and m.page["blind"]:
-            lo, hi = 1, m.page["hi"]
         if not lo <= guess <= hi:
             m.note, m.entry = f"it's between {lo} and {hi}", ""
             self.sounds.play("draw")
@@ -295,12 +343,6 @@ class App(OnlineMixin):
 
     def place(self, seat, guess):
         m = self.match
-        if m.mode == "vault":
-            result = vault.guess(m.run, m.page, guess, self.rng)
-            m.pending, m.entry = (seat, guess, result), ""
-            self.show_guess(seat, guess, result)
-            m.phase, m.wait_until = "anim", self.now + 0.7
-            return
         out = logic.apply(m.state, m.secret, seat, guess)
         m.pending = (seat, guess, out)
         m.entry = ""
@@ -308,53 +350,10 @@ class App(OnlineMixin):
         self.show_guess(seat, guess, result)
         m.phase, m.wait_until = "anim", self.now + 0.7
 
-    def after_vault_guess(self):
-        """A guess or a slow try has been shown: crack, fail, or guess again."""
-        m = self.match
-        self.sync_range()
-        if m.run["cracked"]:
-            self.finish_safe()
-        elif vault.over(m.run, m.page):
-            self.finish_safe()
-        else:
-            if m.run["moved"]:
-                m.flash, m.flash_until = f"{m.flash} - it moved!", self.now + 2.2
-            self.sounds.play("clunk")
-            self.next_turn()
-
-    def finish_safe(self):
-        m = self.match
-        m.phase, m.state = "over", dict(m.state, reveal={"secret": m.run["secret"]})
-        if not m.run["cracked"]:
-            m.banner, m.hint = "out of tries", "tap or press Enter to try this safe again"
-            self.sounds.play("lose")
-            return
-        stars = vault.stars(m.run["used"], m.page)
-        better = store.award(self.data, VAULT_ORDER[m.level], stars)
-        store.save(self.data)
-        m.banner = "safe cracked!"
-        last = m.level + 1 == len(vault.LEVELS)
-        m.hint = (f"{m.run['used']} tries, {stars} star{'s' if stars > 1 else ''}"
-                  f"{' - a new best' if better else ''}. "
-                  + ("the vault is open!" if last else "tap for the next safe"))
-        self.sounds.play("win")
-        self.shake = 0.25
-
-    def next_safe(self):
-        m = self.match
-        if not m.run["cracked"]:
-            self.start("vault", m.level)
-        elif m.level + 1 < len(vault.LEVELS):
-            self.start("vault", m.level + 1)
-        else:
-            self.quit_match()
-            self.go("vault")
-
     def after_place(self):
         m = self.match
         if m.mode == "vault":
-            m.pending = None
-            self.after_vault_guess()
+            self.after_code()
             return
         seat, guess, out = m.pending
         m.pending = None
@@ -422,11 +421,11 @@ class App(OnlineMixin):
         elif m.phase == "play" and m.clock_left:
             m.clock_left = max(0.0, m.clock_left - dt)
             if not m.clock_left:                           # out of time: the try is spent
-                vault.too_slow(m.run, m.page, self.rng)
-                m.entry = ""
-                m.flash, m.flash_color, m.flash_until = "too slow! a try is gone", RED, self.now + 1.6
+                vault.too_slow(m.run)
+                m.entry, m.note = "", ""
+                m.flash, m.flash_color, m.flash_until = "too slow! a try is gone", RED, self.now + 2.0
                 self.sounds.play("draw")
-                self.after_vault_guess()
+                self.after_code()
         elif m.phase == "cpu" and self.now >= m.wait_until:
             self.place(m.turn, logic.bot_guess(m.state, m.level, self.rng))
 
@@ -484,6 +483,16 @@ class App(OnlineMixin):
         self.key_down, self.key_down_until = label, self.now + 0.12
         self.sounds.play("tick")
         m.note = ""
+        if m.mode == "vault":
+            if label == "ok":
+                self.submit()
+            elif label == "del":
+                m.entry = m.entry[:-1]
+            elif label == "0" and not m.entry:
+                m.note = "codes never start with 0"
+            elif len(m.entry) < m.page["digits"]:
+                m.entry += label
+            return
         if label == "ok":
             self.submit()
         elif label == "del":
@@ -497,11 +506,9 @@ class App(OnlineMixin):
 
     def nudge(self, step):
         m = self.match
-        if m.phase != "play":
+        if m.phase != "play" or m.mode == "vault":
             return
         lo, hi = m.state["lo"], m.state["hi"]
-        if m.page and m.page["blind"]:
-            lo, hi = 1, m.page["hi"]
         now = int(m.entry) if m.entry else (lo + hi) // 2 - step
         m.entry = str(max(lo, min(hi, now + step)))
         self.turn_needle(int(m.entry))
@@ -522,7 +529,7 @@ class App(OnlineMixin):
             self.paused, self.focus = True, 0
         elif m.phase == "play":
             label = key_at(pos)
-            number = number_at(pos)
+            number = None if m.mode == "vault" else number_at(pos)
             if label:
                 self.press(label)
             elif number is not None:
@@ -530,7 +537,7 @@ class App(OnlineMixin):
                 self.turn_needle(number)
                 self.sounds.play("tick")
         elif m.phase == "over" and m.mode == "vault":
-            self.next_safe()
+            self.next_lock()
         elif m.phase == "over" and m.mode != "online":
             self.start("cpu", m.level, m.players)
 
@@ -563,7 +570,7 @@ class App(OnlineMixin):
         if key in (pg.K_ESCAPE, pg.K_p):
             self.paused, self.focus = True, 0
         elif m.phase == "over" and key in OK_KEYS and m.mode == "vault":
-            self.next_safe()
+            self.next_lock()
         elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
             self.start("cpu", m.level, m.players)
         elif key in digits:
@@ -611,14 +618,14 @@ class App(OnlineMixin):
             pg.draw.circle(self.canvas, BRASS, (300, 150), 34, 3)
             pg.draw.polygon(self.canvas, RED, [(300, 62), (290, 46), (310, 46)])
             self.blit_text("Guess the Number", 52, (300, 262), kind="title")
-            self.blit_text("higher or lower? crack the safe", 24, (300, 296), PENCIL)
+            self.blit_text("crack the code, crack the safe", 24, (300, 296), PENCIL)
             self.blit_text(self._record_line(), 20, (300, 712), PENCIL)
         elif scene == "vault":
             self.blit_text("the vault", 56, (300, 82), kind="title")
             total = sum(self.data["stars"].get(k, 0) for k in VAULT_ORDER)
             self.blit_text(self.message or f"{total} of {3 * len(VAULT_ORDER)} stars", 22, (300, 142),
                            RED if self.message else PENCIL)
-            self.draw_safe_marks()
+            self.draw_lock_marks()
         elif scene == "levels":
             self.blit_text("pick your opponent", 48, (300, 110), kind="title")
             self.blit_text("one computer cracks against you", 22, (300, 252), PENCIL)
@@ -652,8 +659,8 @@ class App(OnlineMixin):
                 return out
         return out
 
-    def draw_safe_marks(self):
-        """Each safe's best stars in its corner, or a padlock while it is closed."""
+    def draw_lock_marks(self):
+        """Each lock's best stars in its corner, or a padlock while it is closed."""
         c = self.canvas
         for k, button in enumerate(self.buttons[:len(VAULT_ORDER)]):
             r = button.rect
@@ -678,7 +685,10 @@ class App(OnlineMixin):
             self.draw_online_header()
         else:
             self.draw_header()
-        self.draw_dial()
+        if m.page:
+            self.draw_code_log()
+        else:
+            self.draw_dial()
         if m.phase != "over":
             self.draw_keypad()
         if m.mode == "online":
@@ -695,11 +705,10 @@ class App(OnlineMixin):
         c, m = self.canvas, self.match
         s = m.state
         c.blit(self.face, self.face.get_rect(center=DIAL))
-        blind = m.page is not None and m.page["blind"]
         for k in range(1, 101):                         # the lit ring: numbers still possible
             a = look.tick_angle(k)
             x, y = DIAL[0] + math.cos(a) * (RADIUS + 12), DIAL[1] + math.sin(a) * (RADIUS + 12)
-            on = k <= m.page["hi"] if blind else s["lo"] <= k <= s["hi"]
+            on = s["lo"] <= k <= s["hi"]
             pg.draw.circle(c, GREEN if on else look.mix(STEEL, PAPER, 0.3), (round(x), round(y)), 3 if on else 2)
         a = look.tick_angle(m.needle)
         tip = (DIAL[0] + math.cos(a) * (RADIUS - 8), DIAL[1] + math.sin(a) * (RADIUS - 8))
@@ -725,9 +734,44 @@ class App(OnlineMixin):
         if m.phase != "over":
             words = (f"open between {s['lo']} and {s['hi']}" if s["lo"] < s["hi"]
                      else f"it can only be {s['lo']}")
-            if blind:
-                words = f"the ring is off: 1 to {m.page['hi']}"
             self.blit_text(words, 24, (300, 516), PENCIL)
+
+    def code_row(self, y, code, digits, color):
+        """One row of digit boxes, centred a little left of the middle."""
+        c = self.canvas
+        width = 34
+        x0 = 250 - digits * width // 2
+        for k in range(digits):
+            r = pg.Rect(x0 + k * width, y - 14, width - 4, 28)
+            pg.draw.rect(c, STEEL, r, border_radius=5)
+            if code and k < len(code):
+                self.blit_text(code[k], 24, r.center, color, "title")
+        return x0 + digits * width
+
+    def draw_code_log(self):
+        """Every guess so far with its gold and silver pegs, and the code being typed."""
+        c, m = self.canvas, self.match
+        digits, y = m.page["digits"], 196
+        for n, (code, gold, silver) in enumerate(m.run["log"]):
+            self.blit_text(str(n + 1), 18, (64, y), PENCIL)
+            if code is None:
+                self.blit_text("too slow", 20, (250, y), RED)
+            else:
+                right = self.code_row(y, code, digits, PEN)
+                pegs = [GOLD] * gold + [SILVER] * silver
+                for k in range(digits):
+                    centre = (right + 22 + k * 18, y)
+                    if k < len(pegs):
+                        pg.draw.circle(c, pegs[k], centre, 7)
+                    else:
+                        pg.draw.circle(c, look.mix(STEEL, PAPER, 0.3), centre, 6, 2)
+            y += 26
+        if m.phase == "over":
+            return
+        self.code_row(522, m.entry, digits, ACCENT)
+        if not m.run["log"]:
+            self.blit_text("gold: right digit, right place", 20, (300, 300), GOLD)
+            self.blit_text("silver: right digit, wrong place", 20, (300, 330), SILVER)
 
     def draw_keypad(self):
         m = self.match
@@ -741,17 +785,17 @@ class App(OnlineMixin):
         m = self.match
         if m.page:
             self.canvas.blit(self.pause_icon, (276, 26))
-            self.blit_text(f"safe {m.level + 1}", 24, (90, 38), PENCIL, "title")
+            self.blit_text(f"lock {m.level + 1}", 24, (90, 38), PENCIL, "title")
             self.blit_text(m.page["name"], 18, (90, 62), PENCIL)
             self.blit_text(f"3 stars in {m.page['par']}", 18, (510, 38), PENCIL)
             self.blit_text(f"{m.page['tries']} tries", 18, (510, 62), PENCIL)
-            self.blit_text(m.page["about"], 18, (300, 164), PENCIL)
             left = m.page["tries"] - m.run["used"]
             for j in range(m.page["tries"]):              # tries left, as lamps
-                x = 300 + (j - (m.page["tries"] - 1) / 2) * 24
-                pg.draw.circle(self.canvas, GREEN if j < left else look.mix(STEEL, PAPER, 0.2), (round(x), 104), 8)
-                pg.draw.circle(self.canvas, BRASS_DARK, (round(x), 104), 8, 2)
-            self.blit_text(f"{left} {'try' if left == 1 else 'tries'} left", 24, (300, 138), PEN, "title")
+                x = 300 + (j - (m.page["tries"] - 1) / 2) * 22
+                pg.draw.circle(self.canvas, GREEN if j < left else look.mix(STEEL, PAPER, 0.2), (round(x), 100), 7)
+                pg.draw.circle(self.canvas, BRASS_DARK, (round(x), 100), 7, 2)
+            self.blit_text(f"{left} {'try' if left == 1 else 'tries'} left", 22, (300, 130), PEN, "title")
+            self.blit_text(m.page["about"], 18, (300, 156), PENCIL)
             return
         live = m.phase in ("play", "cpu", "anim", "intro")
         chips = [(seat, m.seat_names[seat], m.state["wins"][str(seat)], "", False)
@@ -790,7 +834,7 @@ class App(OnlineMixin):
             won = m.run["cracked"] if m.page else m.banner.startswith("you")
             self.blit_text(m.banner, 40, (300, 600), ACCENT if won else RED, "title")
             if m.page:
-                self.blit_text(f"it was {m.state['reveal']['secret']}", 24, (300, 646), PENCIL)
+                self.blit_text(f"the code was {m.state['reveal']['secret']}", 24, (300, 646), PENCIL)
             elif m.state.get("reveal"):
                 self.blit_text(f"the last safe opened on {m.state['reveal']['secret']}", 24, (300, 646), PENCIL)
             self.blit_text(m.hint or "tap or press Enter for a new match", 22, (300, 690),
@@ -808,7 +852,9 @@ class App(OnlineMixin):
             self.blit_text(m.flash, 26, (300, y), m.flash_color, "title")
         elif m.phase == "play" and m.clock_left:
             self.blit_text(f"your guess: {math.ceil(m.clock_left)}", 26, (300, y),
-                           RED if m.clock_left <= 2 else m.colour(m.you), "title")
+                           RED if m.clock_left <= 3 else m.colour(m.you), "title")
+        elif m.phase == "play" and m.page:
+            self.blit_text("type the code, then OK", 24, (300, y), m.colour(m.you))
         elif m.phase == "play":
             self.blit_text("your guess: type it, then OK", 24, (300, y), m.colour(m.you))
         elif m.phase == "cpu":

@@ -90,6 +90,7 @@ def test_android_app_opens_the_game_on_the_site_full_screen():
     assert app["themeColor"] == app["backgroundColor"] == build.GAMES["tic-tac-toe"]["page"]
     assert app["signingKey"] == {"path": str(build.APK_KEY), "alias": build.APK_KEY_ALIAS}
     assert app["enableNotifications"] is False
+    assert app["splashScreenFadeOutDuration"] == 300            # left out, Bubblewrap writes a broken build.gradle
     ids = {build.apk_manifest(g)["packageId"] for g in build.GAMES}
     assert len(ids) == len(build.GAMES)                             # one app per game
 
@@ -109,3 +110,16 @@ def test_fingerprint_is_read_from_apksigner_in_assetlinks_format():
               "Signer #1 certificate SHA-1 digest: 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d\n")
     assert build.fingerprint_from(report) == ("0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9:"
                                               "0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9")
+
+
+def test_apk_build_lets_windows_run_gradlew_from_the_project(monkeypatch, tmp_path):
+    # Bubblewrap starts "gradlew.bat" by bare name; NoDefaultCurrentDirectoryInExePath hides it
+    monkeypatch.setattr(build, "HERE", tmp_path)
+    monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+    monkeypatch.setattr(build.shutil, "which", lambda name: "bubblewrap")
+    monkeypatch.setattr(build.shutil, "copy", lambda *a: None)
+    envs = []
+    monkeypatch.setattr(build.subprocess, "run", lambda cmd, **kw: envs.append(kw.get("env")))
+    build.build_apk("snake")
+    assert len(envs) == 2
+    assert all(env is not None and "NoDefaultCurrentDirectoryInExePath" not in env for env in envs)

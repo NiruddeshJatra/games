@@ -230,7 +230,7 @@ def apk_manifest(name):
         "backgroundColor": game["page"],
         "iconUrl": page + "icon-512.png", "webManifestUrl": page + "manifest.webmanifest",
         "enableNotifications": False, "enableSiteSettingsShortcut": False,
-        "fallbackType": "customtabs", "minSdkVersion": 24,
+        "fallbackType": "customtabs", "minSdkVersion": 24, "splashScreenFadeOutDuration": 300,
         "appVersion": APK_VERSION[0], "appVersionName": APK_VERSION[0], "appVersionCode": APK_VERSION[1],
         "signingKey": {"path": str(APK_KEY), "alias": APK_KEY_ALIAS},
         "generatorApp": "bubblewrap-cli", "shortcuts": [], "features": {},
@@ -267,8 +267,11 @@ def build_apk(name):
     manifest = folder / "twa-manifest.json"
     manifest.write_text(json.dumps(apk_manifest(name), indent=2), encoding="utf-8")
     bubblewrap = shutil.which("bubblewrap") or sys.exit("Bubblewrap missing: npm i -g @bubblewrap/cli")
+    # Bubblewrap starts "gradlew.bat" by bare name, which this setting stops Windows finding in the project
+    env = {k: v for k, v in os.environ.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
     for step in (["update", "--skipVersionUpgrade"], ["build"]):
-        subprocess.run([bubblewrap, *step, f"--directory={folder}", f"--manifest={manifest}"], cwd=folder, check=True)
+        subprocess.run([bubblewrap, *step, f"--directory={folder}", f"--manifest={manifest}"],
+                       cwd=folder, env=env, check=True)
     shutil.copy(folder / "app-release-signed.apk", out / f"{name}.apk")
     print("built apk", name)
 

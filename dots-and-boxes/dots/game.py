@@ -31,6 +31,10 @@ CREDITS = [("Dots & Boxes, notebook edition", 34, PEN, "title"),
            ("more games at niruddeshjatra.space/games", 24, ACCENT, "hand")]
 
 
+# a tap that started the game reaches it in its first moment; one made during loading never does
+START_TAP = 1.0
+
+
 class Match:
     def __init__(self, mode, level, players=2):
         self.mode, self.level, self.players = mode, level, players   # mode: "cpu" or "online"
@@ -84,7 +88,7 @@ class App(OnlineMixin):
         self.confirm_reset = False
         self.players = 2                                # 2, 3 or 4, chosen before a match
         self.over_buttons = []
-        self.first_tap = WEB
+        self.first_tap = START_TAP if WEB else 0.0
         self.init_online()
         self._make_art()
         self.go("menu")
@@ -322,6 +326,7 @@ class App(OnlineMixin):
             self.begin_round(fast=True)
 
     def update(self, dt):
+        self.first_tap = max(0.0, self.first_tap - dt)
         self.shake = max(0.0, self.shake - dt)
         self.update_online(dt)
         m = self.match
@@ -353,7 +358,7 @@ class App(OnlineMixin):
 
     def handle(self, event):
         if self.first_tap and event.type == pg.MOUSEBUTTONDOWN:
-            self.first_tap = False     # the browser's "click or tap to start" tap is not meant for the menu
+            self.first_tap = 0.0       # the browser's "click or tap to start" tap is not meant for the menu
             return
         if event.type == pg.QUIT and not WEB:
             self.running = False

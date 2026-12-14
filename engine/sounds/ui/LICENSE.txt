@@ -1,0 +1,9 @@
+Menu sounds from Kenney's "Interface Sounds" and "UI Audio" packs
+(www.kenney.nl), released under Creative Commons Zero (CC0):
+http://creativecommons.org/publicdomain/zero/1.0/
+
+hover_1  <- UI Audio/rollover2      hover_2  <- UI Audio/rollover4
+click_1  <- UI Audio/click1         click_2  <- UI Audio/click3
+back_1   <- Interface Sounds/back_001    back_2 <- Interface Sounds/back_003
+toggle_1 <- Interface Sounds/toggle_004  toggle_2 <- Interface Sounds/toggle_001
+confirm  <- Interface Sounds/confirmation_001

@@ -10,10 +10,11 @@ import sys
 
 WEB = sys.platform == "emscripten"
 OUTCOMES = ("win", "draw", "loss")
+VOLUMES = {"master": 1.0, "sfx": 1.0, "music": 0.6}
 
 
 def defaults(levels):
-    return {"sound": True, "streak": 0, "best_streak": 0,
+    return {"sound": True, "volumes": dict(VOLUMES), "streak": 0, "best_streak": 0,
             "record": {level: dict.fromkeys(OUTCOMES, 0) for level in levels}}
 
 
@@ -33,6 +34,12 @@ def _merge(saved, levels):
         return data
     if isinstance(saved.get("sound"), bool):
         data["sound"] = saved["sound"]
+    volumes = saved.get("volumes")
+    if isinstance(volumes, dict):
+        for bus in VOLUMES:
+            level = volumes.get(bus)
+            if isinstance(level, (int, float)) and not isinstance(level, bool) and 0 <= level <= 1:
+                data["volumes"][bus] = float(level)
     for key in ("streak", "best_streak"):
         if _count(saved.get(key)):
             data[key] = saved[key]

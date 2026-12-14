@@ -1,0 +1,659 @@
+"""Guess the Number, safe-cracker edition: the screens, the input and the match itself."""
+import asyncio
+import math
+import random
+
+import pygame as pg
+
+from . import logic, look, store
+from .look import ACCENT, BRASS, BRASS_DARK, GREEN, H, INK as PEN, PAPER, PENCIL, RED, STEEL, W
+from .online import ONLINE_SCENES, OnlineMixin
+from .sound import Sounds
+from .ui import COLOR, DIAL, KEYS, OK_KEYS, RADIUS, WEB, Button, Screen, key_at, key_rect, number_at
+
+LEVELS = [("easy", "Easy", "spins the dial at random"),
+          ("medium", "Medium", "splits the range, roughly"),
+          ("hard", "Hard", "splits it exactly every time")]
+HOW_TO = ["The safe hides a number from 1 to 100. Take turns guessing it.",
+          "After every guess the dial tells everyone: higher or lower. The lit numbers on the ring "
+          "are the ones still possible, and every guess must be one of them.",
+          "Whoever cracks the safe wins the round. First to 3 rounds wins the match. "
+          "Each round the next player starts.",
+          "Play Online: 2 to 4 players, ratings, 45 seconds a guess. Run out of time or leave and "
+          "you are out; the rest play on.",
+          "Type a number with the keypad or the keyboard, or tap the ring, then OK. "
+          "Up and down arrows nudge it. Esc pauses."]
+CREDITS = [("Guess the Number, safe-cracker edition", 30, PEN, "title"),
+           ("made by niruddeshjatra", 24, PEN, "hand"),
+           ("", 12, PENCIL, "hand"),
+           ("font: pygame's own sans", 22, PENCIL, "hand"),
+           ("sounds: made in code", 22, PENCIL, "hand"),
+           ("", 12, PENCIL, "hand"),
+           ("more games at niruddeshjatra.space/games", 22, ACCENT, "hand")]
+WORDS = {"up": "higher", "down": "lower", "hit": "cracked!"}
+
+
+class Match:
+    def __init__(self, mode, level, players=2):
+        self.mode, self.level, self.players = mode, level, players   # mode: "cpu" or "online"
+        self.state = logic.new_state(players)
+        self.secret = None
+        self.you = 1
+        self.turn = 1
+        self.entry = ""                          # the number being typed
+        self.phase = "intro"                     # intro, play, cpu, anim, cracked, over (online: live)
+        self.wait_until = 0.0
+        self.needle, self.needle_from, self.needle_to, self.needle_at = 100.0, 100.0, 100.0, 0.0
+        self.flash, self.flash_color, self.flash_until = "", PEN, 0.0
+        self.pending = None                      # a computer match: the move being shown
+        self.banner, self.hint, self.note = "", "", ""
+        self.seat_names = {k: self.cpu_name(k) for k in range(1, players + 1)}
+
+    def cpu_name(self, seat):
+        if seat == 1:
+            return "you"
+        return "computer" if self.players == 2 else f"computer {seat - 1}"
+
+    def colour(self, seat):
+        return COLOR[self.state["marks"][str(seat)]]
+
+
+# ---------------------------------------------------------------- the app
+
+class App(OnlineMixin):
+    def __init__(self):
+        self.screen = Screen()
+        self.canvas = pg.Surface((W, H))
+        self.base = look.background()
+        self.data = store.load()
+        self.sounds = Sounds(self.data["sound"])
+        self.rng = random.Random()
+        self.running, self.paused = True, False
+        self.now, self.shake = 0.0, 0.0
+        self.match = None
+        self.confirm_reset = False
+        self.players = 2                                # 2, 3 or 4, chosen before a match
+        self.over_buttons = []
+        self.key_down, self.key_down_until = None, 0.0
+        self.first_tap = WEB
+        self.init_online()
+        self._make_art()
+        self.go("menu")
+
+    def _make_art(self):
+        self.arrow = pg.Surface((46, 40), pg.SRCALPHA)
+        pg.draw.polygon(self.arrow, ACCENT, [(8, 8), (38, 20), (8, 32)])
+        self.pause_icon = pg.Surface((48, 48), pg.SRCALPHA)
+        pg.draw.circle(self.pause_icon, PENCIL, (24, 24), 19, 3)
+        pg.draw.rect(self.pause_icon, PENCIL, (17, 15, 5, 18))
+        pg.draw.rect(self.pause_icon, PENCIL, (27, 15, 5, 18))
+        self.face = look.dial_face(RADIUS)
+        c = self.face.get_width() // 2
+        for k in range(10, 101, 10):
+            a = look.tick_angle(k)
+            label = look.text(str(k), 20, BRASS_DARK, "title")
+            self.face.blit(label, label.get_rect(center=(c + math.cos(a) * (RADIUS - 44),
+                                                         c + math.sin(a) * (RADIUS - 44))))
+        self.menu_dial = pg.transform.smoothscale(self.face, (190, 190))
+        self.keycaps = {}
+        for k, label in enumerate(KEYS):
+            r = key_rect(k)
+            for state in ("up", "down", "off"):
+                surf = pg.Surface(r.size, pg.SRCALPHA)
+                fill = {"up": STEEL, "down": BRASS_DARK, "off": look.mix(STEEL, PAPER, 0.6)}[state]
+                pg.draw.rect(surf, look.mix(fill, (0, 0, 0), 0.45), (0, 3, r.w, r.h - 3), border_radius=9)
+                pg.draw.rect(surf, fill, (0, 0, r.w, r.h - 3), border_radius=9)
+                color = (ACCENT if label == "ok" else PEN) if state != "off" else PENCIL
+                words = {"del": "<", "ok": "OK"}.get(label, label)
+                t = look.text(words, 30, color, "title")
+                surf.blit(t, t.get_rect(center=(r.w // 2, (r.h - 3) // 2)))
+                self.keycaps[label, state] = surf
+        self.dim = pg.Surface((W, H), pg.SRCALPHA)
+        self.dim.fill((*PAPER, 225))
+
+    # ---------------------------------------------------------- screens
+
+    def go(self, scene):
+        self.scene, self.focus, self.confirm_reset = scene, 0, False
+        if self.fields:
+            self.fields.close()
+            self.fields = None
+        self.message = ""
+        back = Button("back", (300, 700), lambda: self.go("menu"), size=(200, 52), seed=9)
+        if scene in ONLINE_SCENES:
+            self.buttons = self.online_buttons(scene)
+        elif scene == "menu":
+            items = [("play vs computer", lambda: self.go("levels")),
+                     ("play online", self.open_online),
+                     ("leaderboard", lambda: self.go("leaderboard")),
+                     ("how to play", lambda: self.go("howto")),
+                     ("settings", lambda: self.go("settings")),
+                     ("credits", lambda: self.go("credits"))]
+            self.buttons = [Button(label, (300, 330 + k * 62), action, size=(330, 50), seed=k + 1)
+                            for k, (label, action) in enumerate(items)]
+        elif scene == "levels":
+            self.buttons = []                      # vs computer is always one-on-one
+            for k, (level, label, about) in enumerate(LEVELS):
+                row = self.data["record"][level]
+                if any(row.values()):
+                    about += f"  ·  {row['win']}-{row['draw']}-{row['loss']}"
+                self.buttons.append(Button(label, (300, 318 + k * 106), lambda lv=level: self.start("cpu", lv),
+                                           size=(380, 86), sub=about, seed=k + 11))
+            self.buttons.append(back)
+        elif scene == "settings":
+            self.buttons = [Button(self._sound_label(), (300, 280), self.toggle_sound, seed=31),
+                            Button("reset my record", (300, 370), self.reset_record, seed=32), back]
+        elif scene in ("howto", "credits"):
+            self.buttons = [back]
+        else:
+            self.buttons = []
+
+    def player_buttons(self, y, scene):
+        """The "2 / 3 / 4 players" choice: three small buttons in a row."""
+        def pick(k):
+            self.players = k
+            self.go(scene)
+            self.focus = k - 2
+        return [Button(f"{k} players", (300 + (k - 3) * 140, y), lambda k=k: pick(k), size=(128, 46),
+                       seed=150 + k, on=k == self.players) for k in (2, 3, 4)]
+
+    def start(self, mode, level=None, players=None):
+        self.match = Match(mode, level, 2 if mode == "cpu" else players or self.players)   # vs computer: one-on-one
+        self.paused, self.confirm_leave = False, False
+        if mode == "online":
+            self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
+                                  Button("leave match", (300, 430), self.leave_match, size=(420, 58), seed=44)]
+        else:
+            self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
+                                  Button("restart match", (300, 430), lambda: self.start(mode, level, players),
+                                         seed=42),
+                                  Button("main menu", (300, 510), self.quit_match, seed=43)]
+            self.match.secret = self.rng.randint(logic.LOW, logic.HIGH)
+        self.go("play")
+        self.begin_round()
+
+    def quit_match(self):
+        self.paused, self.match, self.watch = False, None, None
+        self.go("menu")
+
+    def resume(self):
+        self.paused, self.confirm_leave = False, False
+        if self.match and self.match.mode == "online":
+            self.pause_buttons[1].label = "leave match"
+
+    def _sound_label(self):
+        return f"sound: {'on' if self.data['sound'] else 'off'}"
+
+    def toggle_sound(self):
+        self.data["sound"] = self.sounds.enabled = not self.data["sound"]
+        store.save(self.data)
+        self.buttons[0].label = self._sound_label()
+
+    def reset_record(self):
+        if not self.confirm_reset:
+            self.confirm_reset = True
+            self.buttons[1].label = "tap again to erase it"
+            return
+        sound = self.data["sound"]
+        self.data = store.defaults()
+        self.data["sound"] = sound
+        store.save(self.data)
+        self.confirm_reset = False
+        self.buttons[1].label = "record erased"
+
+    # ---------------------------------------------------------- a match
+
+    def begin_round(self):
+        m = self.match
+        m.turn = m.state["starter"]
+        m.entry, m.phase, m.wait_until = "", "intro", self.now + 0.5
+        self.turn_needle(100)
+        self.sounds.play("clunk")
+
+    def next_turn(self):
+        m = self.match
+        if m.mode == "online":
+            m.phase = "live"
+        elif m.turn == m.you:
+            m.phase = "play"
+        else:
+            m.phase, m.wait_until = "cpu", self.now + self.rng.uniform(0.6, 1.1)
+
+    def turn_needle(self, number):
+        m = self.match
+        m.needle_from, m.needle_to, m.needle_at = m.needle, float(number), self.now
+
+    def show_guess(self, seat, guess, result):
+        """Spin the needle to a guess, then say what the dial said."""
+        m = self.match
+        self.turn_needle(guess)
+        name = m.seat_names.get(seat, "?")
+        who = "you" if seat == m.you else name
+        if result == "hit":
+            m.flash = f"{who} cracked it: {guess}!"
+        else:
+            m.flash = f"{who}: {guess}, {WORDS[result]}"
+        m.flash_color = m.colour(seat) if result != "hit" else ACCENT
+        m.flash_until = self.now + (2.6 if result == "hit" else 2.0)
+
+    def submit(self):
+        m = self.match
+        if m.phase != "play" or not m.entry:
+            return
+        guess = int(m.entry)
+        lo, hi = m.state["lo"], m.state["hi"]
+        if not lo <= guess <= hi:
+            m.note, m.entry = f"it's between {lo} and {hi}", ""
+            self.sounds.play("draw")
+            return
+        m.note = ""
+        if m.mode == "online":
+            self.guess_online(guess)
+        else:
+            self.place(m.you, guess)
+
+    def place(self, seat, guess):
+        m = self.match
+        out = logic.apply(m.state, m.secret, seat, guess)
+        m.pending = (seat, guess, out)
+        m.entry = ""
+        result = out["state"]["log"][-1]["r"] if out["state"]["log"] else "hit"
+        self.show_guess(seat, guess, result)
+        m.phase, m.wait_until = "anim", self.now + 0.7
+
+    def after_place(self):
+        m = self.match
+        seat, guess, out = m.pending
+        m.pending = None
+        m.state = out["state"]
+        if out["result"]:
+            self.finish_match(out["result"])
+        elif out["newround"]:
+            self.sounds.play("win" if seat == m.you else "lose")
+            self.shake = 0.2
+            m.phase, m.wait_until = "cracked", self.now + 2.2
+        else:
+            self.sounds.play("tap")
+            m.turn = m.turn % m.players + 1
+            self.next_turn()
+
+    def new_round(self):
+        m = self.match
+        m.state = dict(m.state, starter=logic.next_starter(m.state, m.players))
+        m.secret = self.rng.randint(logic.LOW, logic.HIGH)
+        self.begin_round()
+
+    def finish_match(self, winner):
+        m = self.match
+        m.phase, m.hint = "over", ""
+        if winner == m.you:
+            m.banner = "you cracked it!"
+            self.sounds.play("win")
+            self.shake = 0.25
+        else:
+            m.banner = f"{m.seat_names[winner]} wins the match"
+            self.sounds.play("lose")
+        outcome = "win" if winner == m.you else "loss"
+        if store.record(self.data, m.level, outcome) and self.data["streak"] >= 2:
+            m.hint = f"new best: {self.data['streak']} wins in a row!"
+        store.save(self.data)
+
+    def update(self, dt):
+        self.shake = max(0.0, self.shake - dt)
+        self.update_online(dt)
+        m = self.match
+        online = self.scene == "play" and m is not None and m.mode == "online"
+        if self.scene != "play" or m is None or (self.paused and not online):
+            return
+        self.now += dt                       # an online match goes on while paused: the clock is real
+        self.update_needle()
+        if online:
+            self.update_online_match()
+        elif m.phase == "intro" and self.now >= m.wait_until:
+            self.next_turn()
+        elif m.phase == "anim" and self.now >= m.wait_until:
+            self.after_place()
+        elif m.phase == "cracked" and self.now >= m.wait_until:
+            self.new_round()
+        elif m.phase == "cpu" and self.now >= m.wait_until:
+            self.place(m.turn, logic.bot_guess(m.state, m.level, self.rng))
+
+    def update_needle(self):
+        m = self.match
+        t = min(1.0, (self.now - m.needle_at) / 0.6)
+        ease = 1 - (1 - t) ** 3
+        before = int(m.needle)
+        m.needle = m.needle_from + (m.needle_to - m.needle_from) * ease
+        if int(m.needle) // 4 != before // 4 and t < 1:
+            self.sounds.play("tick")
+
+    # ---------------------------------------------------------- input
+
+    def active_buttons(self):
+        if self.scene == "play":
+            if self.paused:
+                return self.pause_buttons
+            m = self.match
+            return self.over_buttons if m and m.mode == "online" and m.phase == "over" else []
+        return self.buttons
+
+    def handle(self, event):
+        if self.first_tap and event.type == pg.MOUSEBUTTONDOWN:
+            self.first_tap = False     # the browser's "click or tap to start" tap is not meant for the menu
+            return
+        if event.type == pg.QUIT and not WEB:
+            self.running = False
+        elif self.fields and self.fields.focused() and event.type in (pg.KEYDOWN, pg.TEXTINPUT):
+            action = self.fields.handle(event)    # typing into a box (the browser reads its own boxes)
+            if action:
+                self.field_action(action)
+        elif event.type == pg.MOUSEMOTION:
+            self.pointer(self.screen.to_canvas(event.pos))
+        elif event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
+            self.click(self.screen.to_canvas(event.pos))
+        elif event.type == pg.KEYDOWN:
+            self.key(event.key)
+
+    def pointer(self, pos):
+        for k, button in enumerate(self.active_buttons()):
+            if button.rect.collidepoint(pos):
+                self.focus = k
+
+    def press(self, label):
+        """A keypad key, from a tap or the keyboard."""
+        m = self.match
+        if m.phase != "play":
+            return
+        self.key_down, self.key_down_until = label, self.now + 0.12
+        self.sounds.play("tick")
+        m.note = ""
+        if label == "ok":
+            self.submit()
+        elif label == "del":
+            m.entry = m.entry[:-1]
+        elif len(m.entry) < 3:
+            entry = (m.entry + label).lstrip("0")
+            if entry and int(entry) <= 100:
+                m.entry = entry
+        if m.entry:
+            self.turn_needle(int(m.entry))
+
+    def nudge(self, step):
+        m = self.match
+        if m.phase != "play":
+            return
+        lo, hi = m.state["lo"], m.state["hi"]
+        now = int(m.entry) if m.entry else (lo + hi) // 2 - step
+        m.entry = str(max(lo, min(hi, now + step)))
+        self.turn_needle(int(m.entry))
+
+    def click(self, pos):
+        if self.fields and not WEB and self.fields.click(pos):
+            return
+        if self.fields and not WEB:
+            self.fields.focus = None
+        for button in self.active_buttons():
+            if button.rect.collidepoint(pos):
+                self.sounds.play("tap")
+                button.action()
+                return
+        if self.scene != "play" or self.paused:
+            return
+        m = self.match
+        if math.dist(pos, (300, 50)) < 28:
+            self.paused, self.focus = True, 0
+        elif m.phase == "play":
+            label = key_at(pos)
+            number = number_at(pos)
+            if label:
+                self.press(label)
+            elif number is not None:
+                m.entry = str(number)
+                self.turn_needle(number)
+                self.sounds.play("tick")
+        elif m.phase == "over" and m.mode != "online":
+            self.start("cpu", m.level, m.players)
+
+    def key(self, key):
+        buttons = self.active_buttons()
+        if buttons:
+            if key in (pg.K_UP, pg.K_LEFT):
+                self.focus = (self.focus - 1) % len(buttons)
+            elif key in (pg.K_DOWN, pg.K_RIGHT, pg.K_TAB):
+                self.focus = (self.focus + 1) % len(buttons)
+            elif key in OK_KEYS:
+                self.sounds.play("tap")
+                buttons[min(self.focus, len(buttons) - 1)].action()
+            elif key == pg.K_ESCAPE:
+                if self.paused:
+                    self.resume()
+                elif self.scene == "play":
+                    self.paused, self.focus = True, 0
+                elif self.scene in ("join", "profile", "waiting"):
+                    self.cancel_wait() if self.scene == "waiting" else self.go("lobby")
+                elif self.scene != "menu":
+                    self.go("menu")
+            return
+        if self.scene != "play":
+            return
+        m = self.match
+        digits = {getattr(pg, f"K_{d}"): str(d) for d in range(10)}
+        digits.update({getattr(pg, f"K_KP{d}"): str(d) for d in range(10)})
+        if key in (pg.K_ESCAPE, pg.K_p):
+            self.paused, self.focus = True, 0
+        elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
+            self.start("cpu", m.level, m.players)
+        elif key in digits:
+            self.press(digits[key])
+        elif key == pg.K_BACKSPACE:
+            self.press("del")
+        elif key in OK_KEYS:
+            self.press("ok")
+        elif key in (pg.K_UP, pg.K_RIGHT):
+            self.nudge(1)
+        elif key in (pg.K_DOWN, pg.K_LEFT):
+            self.nudge(-1)
+        elif key == pg.K_PAGEUP:
+            self.nudge(10)
+        elif key == pg.K_PAGEDOWN:
+            self.nudge(-10)
+
+    # ---------------------------------------------------------- drawing
+
+    def blit_text(self, words, size, center, color=PEN, kind="hand"):
+        surf = look.text(words, size, color, kind)
+        self.canvas.blit(surf, surf.get_rect(center=center))
+
+    def draw(self):
+        c = self.canvas
+        c.blit(self.base, (0, 0))
+        if self.scene == "play":
+            self.draw_match()
+        elif self.scene in ONLINE_SCENES:
+            self.draw_online_page()
+        else:
+            self.draw_page()
+        for k, button in enumerate(self.active_buttons()):
+            button.draw(c, k == self.focus, self.arrow)
+        shake = (0, 0)
+        if self.shake:
+            shake = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
+        self.screen.present(c, shake)
+
+    def draw_page(self):
+        scene = self.scene
+        if scene == "menu":
+            self.canvas.blit(self.menu_dial, self.menu_dial.get_rect(center=(300, 150)))
+            pg.draw.circle(self.canvas, PAPER, (300, 150), 34)
+            pg.draw.circle(self.canvas, BRASS, (300, 150), 34, 3)
+            pg.draw.polygon(self.canvas, RED, [(300, 62), (290, 46), (310, 46)])
+            self.blit_text("Guess the Number", 52, (300, 272), kind="title")
+            self.blit_text("crack the safe before they do", 24, (300, 304), PENCIL)
+            self.blit_text(self._record_line(), 20, (300, 712), PENCIL)
+        elif scene == "levels":
+            self.blit_text("pick your opponent", 48, (300, 110), kind="title")
+            self.blit_text("one computer cracks against you", 22, (300, 252), PENCIL)
+        elif scene == "settings":
+            self.blit_text("settings", 56, (300, 130), kind="title")
+            best = self.data["best_streak"]
+            if best:
+                self.blit_text(f"best win streak vs computer: {best}", 22, (300, 470), PENCIL)
+        elif scene == "howto":
+            self.blit_text("how to play", 56, (300, 90), kind="title")
+            y = 150
+            for para in HOW_TO:
+                for line in look.wrap(para, 22, 480):
+                    self.blit_text(line, 22, (300, y))
+                    y += 27
+                y += 12
+        elif scene == "credits":
+            self.blit_text("credits", 56, (300, 110), kind="title")
+            y = 200
+            for words, size, color, kind in CREDITS:
+                if words:
+                    self.blit_text(words, size, (300, y), color, kind)
+                y += size + 18
+
+    def _record_line(self):
+        totals = {o: sum(row[o] for row in self.data["record"].values()) for o in store.OUTCOMES}
+        if not any(totals.values()):
+            return "no safes cracked yet."
+        return f"vs computer: {totals['win']} won · {totals['loss']} lost · best streak {self.data['best_streak']}"
+
+    def draw_match(self):
+        m = self.match
+        if m.mode == "online":
+            self.draw_online_header()
+        else:
+            self.draw_header()
+        self.draw_dial()
+        if m.phase != "over":
+            self.draw_keypad()
+        if m.mode == "online":
+            self.draw_online_footer()
+        else:
+            self.draw_footer()
+        if self.paused:
+            self.canvas.blit(self.dim, (0, 0))
+            self.blit_text("paused", 64, (300, 230), kind="title")
+            if m.mode == "online":
+                self.blit_text("the clock keeps running", 24, (300, 290), PENCIL)
+
+    def draw_dial(self):
+        c, m = self.canvas, self.match
+        s = m.state
+        c.blit(self.face, self.face.get_rect(center=DIAL))
+        for k in range(1, 101):                         # the lit ring: numbers still possible
+            a = look.tick_angle(k)
+            x, y = DIAL[0] + math.cos(a) * (RADIUS + 12), DIAL[1] + math.sin(a) * (RADIUS + 12)
+            on = s["lo"] <= k <= s["hi"]
+            pg.draw.circle(c, GREEN if on else look.mix(STEEL, PAPER, 0.3), (round(x), round(y)), 3 if on else 2)
+        a = look.tick_angle(m.needle)
+        tip = (DIAL[0] + math.cos(a) * (RADIUS - 8), DIAL[1] + math.sin(a) * (RADIUS - 8))
+        base = (DIAL[0] + math.cos(a) * 56, DIAL[1] + math.sin(a) * 56)
+        pg.draw.line(c, look.mix(RED, (0, 0, 0), 0.4), (base[0] + 2, base[1] + 3), (tip[0] + 2, tip[1] + 3), 6)
+        pg.draw.line(c, RED, base, tip, 5)
+        pg.draw.circle(c, PAPER, DIAL, 60)
+        pg.draw.circle(c, BRASS, DIAL, 60, 4)
+        if m.entry and m.phase == "play":
+            self.blit_text(m.entry, 64, DIAL, ACCENT, "title")
+        elif m.phase in ("anim", "cracked", "live") or (m.phase == "play" and not m.entry):
+            last = s["log"][-1]["g"] if s["log"] else None
+            if m.phase == "cracked" or (m.mode == "online" and self.now < m.flash_until):
+                last = int(round(m.needle_to))
+            if last is not None and self.now < m.flash_until:
+                self.blit_text(str(last), 56, DIAL, PEN, "title")
+            else:
+                self.blit_text("?", 60, DIAL, PENCIL, "title")
+        elif m.phase == "over" and s.get("reveal"):
+            self.blit_text(str(s["reveal"]["secret"]), 56, DIAL, ACCENT, "title")
+        else:
+            self.blit_text("?", 60, DIAL, PENCIL, "title")
+        if m.phase != "over":
+            words = (f"open between {s['lo']} and {s['hi']}" if s["lo"] < s["hi"]
+                     else f"it can only be {s['lo']}")
+            self.blit_text(words, 24, (300, 516), PENCIL)
+
+    def draw_keypad(self):
+        m = self.match
+        mine = m.phase == "play"
+        for k, label in enumerate(KEYS):
+            down = label == self.key_down and self.now < self.key_down_until
+            state = "down" if down else "up" if mine else "off"
+            self.canvas.blit(self.keycaps[label, state], key_rect(k))
+
+    def draw_header(self):
+        m = self.match
+        live = m.phase in ("play", "cpu", "anim", "intro")
+        chips = [(seat, m.seat_names[seat], m.state["wins"][str(seat)], "", False)
+                 for seat in range(1, m.players + 1)]
+        self.draw_chips(chips, m.turn if live else None)
+        self.canvas.blit(self.pause_icon, (276, 26))
+        self.blit_text(f"round {m.state['round']}", 22, (80, 50), PENCIL)
+
+    def draw_chips(self, chips, turn):
+        """One name per player along the top: their colour, rounds won as lamps, a line under whoever is on turn."""
+        c, m = self.canvas, self.match
+        width = (W - 40) // len(chips)
+        for k, (seat, name, wins, sub, out) in enumerate(chips):
+            cx = 20 + width * k + width // 2
+            color = PENCIL if out else m.colour(seat)
+            need = m.state["need"]
+            for j in range(need):
+                x = cx + (j - (need - 1) / 2) * 22
+                pg.draw.circle(c, color if j < wins else look.mix(STEEL, PAPER, 0.2), (round(x), 98), 8)
+                pg.draw.circle(c, BRASS_DARK, (round(x), 98), 8, 2)
+            size = 26
+            label = look.text(name, size, color, "title")
+            while label.get_width() > width - 12 and size > 14:
+                size -= 2
+                label = look.text(name, size, color, "title")
+            rect = label.get_rect(center=(cx, 130))
+            c.blit(label, rect)
+            if turn == seat:
+                pg.draw.line(c, color, (rect.left, rect.bottom + 2), (rect.right, rect.bottom + 2), 3)
+            if sub:
+                self.blit_text(sub, 18, (cx, 158), PENCIL)
+
+    def draw_footer(self):
+        m = self.match
+        if m.phase == "over":
+            won = m.banner.startswith("you")
+            self.blit_text(m.banner, 40, (300, 600), ACCENT if won else RED, "title")
+            if m.state.get("reveal"):
+                self.blit_text(f"the last safe opened on {m.state['reveal']['secret']}", 24, (300, 646), PENCIL)
+            self.blit_text(m.hint or "tap or press Enter for a new match", 22, (300, 690),
+                           ACCENT if m.hint else PENCIL)
+        else:
+            self.draw_status()
+
+    def draw_status(self):
+        """The line under the keypad: what just happened, or whose turn it is."""
+        m = self.match
+        y = 776
+        if m.note:
+            self.blit_text(m.note, 24, (300, y), RED)
+        elif self.now < m.flash_until and m.flash:
+            self.blit_text(m.flash, 26, (300, y), m.flash_color, "title")
+        elif m.phase == "play":
+            self.blit_text("your guess: type it, then OK", 24, (300, y), m.colour(m.you))
+        elif m.phase == "cpu":
+            self.blit_text(f"{m.seat_names[m.turn]} is listening" + "." * (int(self.now * 3) % 4), 24,
+                           (300, y), m.colour(m.turn))
+
+
+async def main():
+    pg.mixer.pre_init(22050, -16, 2, 512)
+    pg.init()
+    pg.display.set_caption("Guess the Number")
+    pg.display.set_icon(look.icon(64))
+    app = App()
+    clock = pg.time.Clock()
+    while app.running:
+        dt = min(clock.tick(60) / 1000, 0.05)
+        for event in pg.event.get():
+            app.handle(event)
+        app.update(dt)
+        app.draw()
+        await asyncio.sleep(0)    # lets the browser breathe; harmless on the desktop
+    pg.quit()

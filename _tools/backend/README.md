@@ -1,0 +1,49 @@
+# Games backend
+
+Shared accounts, ratings, leaderboards and online matches for the
+niruddeshjatra games. It lives in the **ArcZero** Supabase project
+(`ntcwsxuzstbplroxswsr`), next to ArcZero's own `scores` table.
+
+Run the `.sql` files in order in the Supabase SQL editor (0001-0005 applied
+to the live project on 2026-12-13, 0006 on 2026-12-14).
+
+How it works:
+
+- Clients never read or write the tables. RLS is on with no policies and table
+  privileges are revoked; everything goes through `games_*` functions called
+  as `POST /rest/v1/rpc/<name>` with the public anon key.
+- Accounts are a username and a password (bcrypt). Signing in returns a
+  session token; only its sha256 is stored. Five wrong passwords lock the
+  account for a minute.
+- A match is one row in `matches` plus one row per seat in `match_seats`
+  (2 to 4 seats; a seat holds a person or a computer player). The server owns
+  the rules: whose turn it is, whether a move is legal (`games_apply`), who
+  won, the 30 second move clock and the ratings (`games_finish`: pairwise Elo
+  between the people, K = 32 / (people - 1)). Clients poll `games_poll` about
+  once a second; each poll also lets computer players move and knocks out a
+  player whose clock ran out (`games_advance`).
+- With 3-4 players, a player who leaves or runs out of time is out and the
+  rest play on. `games_start_now` fills empty seats with computer players
+  once two people are seated (a quick match must wait 30 s first).
+- Adding a turn-based game means adding its rules to `games_initial_state`,
+  `games_apply` and a computer player.
+- Guess the Number (0006): the secret is kept in `matches.state` and
+  `games_view` leaves it out. Guesses narrow the range for everyone; a hit
+  wins the round and a new secret is picked; first to 3 rounds wins.
+- Snake (0006) is real time, so the server does not run it. The host (the
+  first person still in, by join time; `games_view` says `host: true`)
+  runs the board on their device and sends it to the others over Supabase
+  Realtime broadcast on channel `snake-<match id>`; the others send their
+  turns there. The host reports the winner with `games_snake_end`. The
+  server still knocks out a player not seen for 15 s, and the next person
+  becomes host.
+- Functions that change a match lock its `matches` row before its seats
+  (0004), so two calls on one match never deadlock.
+- `matches_v1` holds the games played before 0003 (two seats only); nothing
+  reads it.
+
+Client API: `games_signup`, `games_login`, `games_logout`, `games_me`,
+`games_profile`, `games_leaderboard`, `games_quick_match` (with seats),
+`games_create_room` (with seats), `games_join_room`, `games_start_now`,
+`games_poll`, `games_move`, `games_leave`, `games_rematch`,
+`games_snake_end`.

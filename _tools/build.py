@@ -1,0 +1,158 @@
+"""Builds the games for the browser and for Windows.
+
+    python -m venv .venv
+    .venv\\Scripts\\pip install pygame==2.6.1 pygbag==0.9.3 pyinstaller pillow pytest
+    .venv\\Scripts\\python build.py tic-tac-toe          (web version  -> dist/<name>/)
+    .venv\\Scripts\\python build.py --exe tic-tac-toe    (Windows app  -> desktop/<Name>.exe)
+    .venv\\Scripts\\python build.py --shortcut tic-tac-toe   (double-click icon in E:\\Projects\\Game Shortcuts)
+
+Each folder in dist/ is a complete web page: upload it anywhere and open its
+index.html. The page downloads Python itself from pygame-web.github.io, so it
+needs an internet connection.
+
+Try it first with:  python -m http.server 8100 -d dist
+then open http://127.0.0.1:8100/tic-tac-toe/ (not "localhost": pygbag treats
+that name as its own test server and the game never finishes loading).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PROJECTS = HERE.parent
+
+# name in the web address: where the game lives and how its page looks
+GAMES = {
+    "tic-tac-toe": {
+        "folder": "Tic-Tac-Toe-Pygame",
+        "title": "Tic Tac Toe",
+        "exe": "TicTacToe",
+        "size": (600, 800),
+        "icon": "tictactoe.chalk:icon",
+        "page": "#141c19",              # the dark room around the blackboard (no wood)
+        "note": ("#25332e", "#ece9de"),  # the "click to start" note: slate and chalk
+        "leave_out": ["images", "sounds", "tests", "tic_tac_toe.py", "icon.ico", "*.lnk"],
+    },
+    "dots-and-boxes": {
+        "folder": "Connecting-Dots",
+        "title": "Dots & Boxes",
+        "exe": "DotsAndBoxes",
+        "size": (600, 800),
+        "icon": "dots.paper:icon",
+        "page": "#282e3a",              # the desk around the notebook page
+        "note": ("#f8f6ee", "#262c46"),  # the "click to start" note: paper and pen
+        "leave_out": ["Connecting Dots.py", "Connecting Dots.spec", "game", "get-pip.py", "icons", "sound",
+                      "tests", "venv_connecting_dots", "requirements.txt", "README.md", "icon.ico", "*.lnk"],
+    },
+    "guess-the-number": {
+        "folder": "Guess-The-Number",
+        "title": "Guess the Number",
+        "exe": "GuessTheNumber",
+        "size": (600, 800),
+        "icon": "safe.look:icon",
+        "page": "#0e1115",              # the dark wall around the steel door
+        "note": ("#1c2128", "#d4ac58"),  # the "click to start" note: steel and brass
+        "leave_out": ["Guess_The_Number.py", "game", "Icons", "sound", "tests", "README.md", "icon.ico", "*.lnk"],
+    },
+    "snake": {
+        "folder": "Snake-Game",
+        "title": "Snake",
+        "exe": "Snake",
+        "size": (600, 800),
+        "icon": "lcd.look:icon",
+        "page": "#12161c",              # the phone around the LCD
+        "note": ("#acc67e", "#222e1a"),  # the "click to start" note: LCD green and pixels
+        "leave_out": ["Snake.py", "Snake.spec", "game", "high_score.pkl", "icons", "sound", "tests",
+                      "README.md", "icon.ico", "*.lnk"],
+    },
+}
+
+# what the shared template uses, swapped for each game's own colours
+TEMPLATE_PAGE = "#eadfc8"
+TEMPLATE_NOTE = ("#ffe97d", "#2b2b30")
+
+
+def prepare(name, temp):
+    """Copy the game into a temp folder (so the game folder stays clean) and draw its icon."""
+    game = GAMES[name]
+    copy = Path(temp) / name
+    skip = shutil.ignore_patterns(".*", "__pycache__", "build", "dist", "*.wav", "*.mp3", "*_best*.txt",
+                                  *game["leave_out"])
+    shutil.copytree(PROJECTS / game["folder"], copy, ignore=skip)
+    draw_icon(name, copy, copy / "icon.png")
+    return copy
+
+
+def draw_icon(name, folder, png):
+    """Ask the game to draw its own icon, so the icon always matches the game."""
+    module, func = GAMES[name]["icon"].split(":")
+    draw = ("import os, sys; os.environ['SDL_VIDEODRIVER'] = 'dummy'; import pygame; pygame.init(); "
+            f"from {module} import {func}; pygame.image.save({func}(256), sys.argv[1])")
+    subprocess.run([sys.executable, "-c", draw, str(png)], cwd=folder, check=True)
+
+
+def build_web(name):
+    game = GAMES[name]
+    with tempfile.TemporaryDirectory() as temp:
+        copy = prepare(name, temp)
+        template = (HERE / "paper.tmpl").read_text(encoding="utf-8")
+        template = template.replace(TEMPLATE_PAGE, game["page"])
+        for old, new in zip(TEMPLATE_NOTE, game["note"]):
+            template = template.replace(old, new)
+        (Path(temp) / "game.tmpl").write_text(template, encoding="utf-8")
+        width, height = game["size"]
+        subprocess.run([sys.executable, "-m", "pygbag", "--build", "--title", game["title"],
+                        "--width", str(width), "--height", str(height),
+                        "--template", str(Path(temp) / "game.tmpl"), "--icon", str(copy / "icon.png"), str(copy)],
+                       check=True, stdout=subprocess.DEVNULL)
+        shutil.copytree(copy / "build" / "web", HERE / "dist" / name, dirs_exist_ok=True)
+    print("built web", name)
+
+
+def build_exe(name):
+    from PIL import Image
+
+    game = GAMES[name]
+    with tempfile.TemporaryDirectory() as temp:
+        copy = prepare(name, temp)
+        Image.open(copy / "icon.png").save(copy / "icon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
+        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
+                        "--name", game["exe"], "--icon", str(copy / "icon.ico"),
+                        *(["--add-data", f"{copy / 'fonts'};fonts"] if (copy / "fonts").is_dir() else []),
+                        "--distpath", str(HERE / "desktop"), "--workpath", str(Path(temp) / "work"),
+                        "--specpath", str(Path(temp) / "spec"), "main.py"],
+                       cwd=copy, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("built exe", HERE / "desktop" / f"{game['exe']}.exe")
+
+
+def make_shortcut(name):
+    """A "double-click to play" icon in the game's folder that starts main.py with
+    your own Python (signed by the Python Software Foundation), for PCs where
+    Windows Smart App Control refuses unsigned apps like the .exe."""
+    from PIL import Image
+
+    game = GAMES[name]
+    folder = PROJECTS / game["folder"]
+    with tempfile.TemporaryDirectory() as temp:
+        draw_icon(name, folder, Path(temp) / "icon.png")
+        Image.open(Path(temp) / "icon.png").save(folder / "icon.ico", sizes=[(s, s) for s in (16, 32, 48, 256)])
+    pythonw = Path(sys.base_prefix) / "pythonw.exe"
+    shortcuts = PROJECTS / "Game Shortcuts"        # all games' icons in one folder, ready to copy to the desktop
+    shortcuts.mkdir(exist_ok=True)
+    link = shortcuts / f"{game['title']}.lnk"
+    script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); "
+              "$s.TargetPath = $env:PYW; $s.Arguments = 'main.py'; $s.WorkingDirectory = $env:DIR; "
+              "$s.IconLocation = $env:ICO; $s.Save()")
+    env = {**os.environ, "LINK": str(link), "PYW": str(pythonw), "DIR": str(folder), "ICO": str(folder / "icon.ico")}
+    subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env, check=True)
+    print("made shortcut", link)
+
+
+args = sys.argv[1:]
+mode = next((a for a in args if a.startswith("--")), "--web")
+build = {"--web": build_web, "--exe": build_exe, "--shortcut": make_shortcut}[mode]
+for game in [a for a in args if not a.startswith("--")] or GAMES:
+    build(game)

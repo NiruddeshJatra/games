@@ -50,3 +50,18 @@ def test_streaks():
 
 def test_each_game_saves_to_its_own_file():
     assert store.user_path("snake.json").endswith("niruddeshjatra-games" + __import__("os").sep + "snake.json")
+
+
+def test_volumes_default_and_survive_a_save(tmp_path):
+    path = tmp_path / "save.json"
+    data = load(path)
+    assert data["volumes"] == {"master": 1.0, "sfx": 1.0, "music": 0.6}
+    data["volumes"]["music"] = 0.25
+    store.save(KEY, data, str(path))
+    assert load(path)["volumes"]["music"] == 0.25
+
+
+def test_damaged_volumes_fall_back(tmp_path):
+    path = tmp_path / "save.json"
+    path.write_text(json.dumps({"volumes": {"master": "loud", "music": 7, "sfx": 0.5, "x": 1}}))
+    assert load(path)["volumes"] == {"master": 1.0, "sfx": 0.5, "music": 0.6}

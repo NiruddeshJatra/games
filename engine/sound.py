@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pygame as pg
 
-DEFAULTS = {"master": 1.0, "sfx": 1.0, "music": 0.6}
+from engine.store import VOLUMES as DEFAULTS
 POLYPHONY = 3          # the same effect at most this many times at once
 BED_CHANNELS = 3       # channels kept for music, so beds can crossfade
 FADE = 1.0             # seconds for a bed to fade fully in or out

@@ -308,6 +308,22 @@ function show_infobox() {
 
 
     <link rel="icon" type="image/png" href="favicon.png" sizes="16x16">
+    <link rel="manifest" href="manifest.webmanifest">
+    <meta name="theme-color" content="#eadfc8">
+    <script>
+        // installable, and playable offline once opened (see SERVICE_WORKER in build.py)
+        // (not on "load": pygbag's page never quite finishes loading)
+        if ("serviceWorker" in navigator) {
+            const sw = navigator.serviceWorker;
+            const keepLoaded = () => sw.controller && sw.controller.postMessage({ keep:
+                [location.href, ...performance.getEntriesByType("resource").map((r) => r.name)] });
+            sw.addEventListener("controllerchange", () => {        // first visit: once the worker takes over,
+                keepLoaded();                                       // and again for files that were still
+                setTimeout(keepLoaded, 15000);                      // on their way when it did
+            });
+            sw.register("sw.js").then(keepLoaded, () => {});
+        }
+    </script>
 
     <style>
         #status {

@@ -39,7 +39,7 @@ def play_round(app, players):
     raise AssertionError(f"round never ended: phase {m.phase}")
 
 
-@pytest.mark.parametrize("players", [2, 3, 4])
+@pytest.mark.parametrize("players", [2])        # vs computer is one-on-one; 3-4 boards: test_match_setup_for_three
 def test_a_whole_round(app, players):
     m = play_round(app, players)
     n = {2: 4, 3: 5, 4: 6}[players]
@@ -88,3 +88,11 @@ def test_arrow_keys_walk_between_lines(app):
     assert app.cursor == 0                   # nothing above the top line: stays put
     app.key(pg.K_RETURN)
     assert m.lines[0] == "blue"
+
+
+def test_vs_computer_is_always_two_players(app):
+    app.players = 4                      # the count picked for online play
+    app.go("levels")
+    assert not any("players" in b.label or "snakes" in b.label for b in app.buttons)
+    app.start("cpu", "easy")
+    assert app.match.players == 2

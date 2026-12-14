@@ -141,7 +141,7 @@ class App(OnlineMixin):
             self.buttons = [Button(label, (300, 262 + k * 68), action, size=(330, 52), seed=k + 1)
                             for k, (label, action) in enumerate(items)]
         elif scene == "levels":
-            self.buttons = self.player_buttons(200, "levels")
+            self.buttons = []                      # vs computer is always one-on-one
             for k, (level, label, about) in enumerate(LEVELS):
                 row = self.data["record"][level]
                 if any(row.values()):
@@ -167,7 +167,7 @@ class App(OnlineMixin):
                        seed=150 + k, on=k == self.players) for k in (2, 3, 4)]
 
     def start(self, mode, level=None, players=None):
-        self.match = Match(mode, level, players or self.players)
+        self.match = Match(mode, level, 2 if mode == "cpu" else players or self.players)   # vs computer: one-on-one
         self.cursor = 0
         self.layer.fill((0, 0, 0, 0))
         self.ink.queue.clear()
@@ -480,9 +480,7 @@ class App(OnlineMixin):
             self.blit_text(self._record_line(), 22, (300, 706), PENCIL)
         elif scene == "levels":
             self.blit_text("pick your opponent", 56, (300, 110), kind="title")
-            words = ("you draw in blue, the computer in red" if self.players == 2
-                     else f"you draw in blue; {self.players - 1} computers play the rest")
-            self.blit_text(words, 24, (300, 252), PENCIL)
+            self.blit_text("you draw in blue, the computer in red", 24, (300, 252), PENCIL)
         elif scene == "settings":
             self.blit_text("settings", 64, (300, 130), kind="title")
             best = self.data["best_streak"]

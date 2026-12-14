@@ -8,7 +8,7 @@ import pygame as pg
 
 from engine.sound import Mixer
 
-from . import chalk, logic, school, store
+from . import chalk, logic, school, store, ultimate
 from .chalk import CHALK, DIM, H, PINK, SLATE, W, YELLOW
 from .online import ONLINE_SCENES, OnlineMixin
 from .ui import (BOARD, COLOR, OK_KEYS, WEB, Button, Dust, Ink, Screen, cell_at, cell_center, cell_size,
@@ -24,6 +24,9 @@ NUMBER_KEYS.update({k: i for i, k in enumerate((pg.K_KP7, pg.K_KP8, pg.K_KP9, pg
                                                 pg.K_KP6, pg.K_KP1, pg.K_KP2, pg.K_KP3))})
 HOW_TO = ["Chalk School: ten teachers, each with a new rule. Win two rounds to clear a level "
           "and open the next. Stars: clearing it, not losing a round, winning every round.",
+          "Ultimate: nine small boards in a big one. Where you play in a small board sends the other "
+          "player to that board of the big one. Three in a row claims a small board; three claimed "
+          "boards in a row wins.",
           "Take turns drawing your mark on the board. Two players use a 3x3 board, "
           "three use 4x4 and four use 5x5.",
           "Three in a row wins the round: across, down or corner to corner.",
@@ -55,9 +58,10 @@ START_TAP = 1.0
 
 class Match:
     def __init__(self, mode, level, players=2):
-        self.mode, self.level, self.players = mode, level, players   # mode: cpu, pvp, online or school
+        self.mode, self.level, self.players = mode, level, players   # mode: cpu, pvp, online, school, ultimate
         self.rules = school.LEVELS[level]["rules"] if mode == "school" else None
-        self.n = self.rules["n"] if self.rules else logic.SIZES[players]
+        self.n = 9 if mode == "ultimate" else self.rules["n"] if self.rules else logic.SIZES[players]
+        self.won, self.forced = [""] * 9, None    # ultimate: each small board's state, and where you were sent
         self.scale = 3 / self.n                   # marks shrink on the bigger boards
         self.marks = logic.MARKS[:players]
         self.board = [""] * (self.n * self.n)
@@ -71,7 +75,15 @@ class Match:
         self.banner, self.hint = "", ""
         self.level_done, self.clock_left = False, 0.0     # school: someone has won two rounds; move clock
 
+    @property
+    def vs_computer(self):
+        return self.mode in ("cpu", "school") or (self.mode == "ultimate" and self.level != "pvp")
+
     def name(self, mark):
+        if self.mode == "ultimate" and self.level == "pvp":
+            return f"player {self.marks.index(mark) + 1}"
+        if self.mode == "ultimate":
+            return "you" if mark == "X" else "computer"
         if self.mode == "school":
             return "you" if mark == "X" else "teacher"
         if self.mode == "cpu":
@@ -84,7 +96,7 @@ class Match:
         return self.marks[(self.marks.index(mark) + 1) % self.players]
 
     def human_turn(self):
-        return self.mode == "pvp" or self.turn == "X"
+        return self.mode == "pvp" or (self.mode == "ultimate" and self.level == "pvp") or self.turn == "X"
 
 
 # ---------------------------------------------------------------- the app
@@ -146,13 +158,23 @@ class App(OnlineMixin):
         elif scene == "menu":
             items = [("chalk school", lambda: self.go("school")),
                      ("play vs computer", lambda: self.go("levels")),
+                     ("ultimate", lambda: self.go("ultimate")),
                      ("play online", self.open_online),
                      ("leaderboard", lambda: self.go("leaderboard")),
                      ("how to play", lambda: self.go("howto")),
                      ("settings", lambda: self.go("settings")),
                      ("credits", lambda: self.go("credits"))]
-            self.buttons = [Button(label, (300, 252 + k * 62), action, size=(330, 50), seed=k + 1)
+            self.buttons = [Button(label, (300, 250 + k * 54), action, size=(330, 44), seed=k + 1)
                             for k, (label, action) in enumerate(items)]
+        elif scene == "ultimate":
+            options = [("Easy", "easy", "grabs a small board when it can"),
+                       ("Medium", "medium", "looks one move ahead"),
+                       ("Hard", "hard", "looks three moves ahead"),
+                       ("2 players", "pvp", "take turns on one device")]
+            self.buttons = [Button(label, (300, 262 + k * 96), lambda lv=level: self.start("ultimate", lv, 2),
+                                   size=(380, 80), sub=about, seed=k + 70)
+                            for k, (label, level, about) in enumerate(options)]
+            self.buttons.append(back)
         elif scene == "school":
             self.buttons = [Button(str(k + 1), (175 + (k % 2) * 250, 214 + (k // 2) * 92),
                                    lambda k=k: self.open_school(k), size=(230, 76),
@@ -245,13 +267,18 @@ class App(OnlineMixin):
     def begin_round(self, fast=False):
         m = self.match
         m.board = school.empty(m.rules) if m.rules else [""] * (m.n * m.n)
+        m.won, m.forced = [""] * 9, None
         m.turn, m.result, m.phase = m.starter, None, "intro"
         speed, delay = (0.12, 0.1) if fast else (0.2, 0.25)
-        speed *= 3 / m.n
-        lines = grid_lines(m.n)
-        for k, (a, b) in enumerate(lines):
+        speed *= 3 / min(m.n, 5)
+        lines = [(a, b, 7 if m.n == 3 else 6, CHALK) for a, b in grid_lines(m.n)]
+        if m.mode == "ultimate":                   # thin lines inside the small boards, the big board's bold
+            thin = [line for k, line in enumerate(grid_lines(9)) if (k % 8 + 1) % 3]
+            lines = [(a, b, 3, DIM) for a, b in thin] + [(a, b, 8, CHALK) for a, b in grid_lines(3)]
+            speed = 0.05 if fast else 0.08
+        for k, (a, b, width, color) in enumerate(lines):
             jitter = [(x + self.rng.uniform(-4, 4), y + self.rng.uniform(-4, 4)) for x, y in (a, b)]
-            self.ink.add(chalk.line(*jitter, 7 if m.n == 3 else 6, CHALK, self.rng),
+            self.ink.add(chalk.line(*jitter, width, color, self.rng),
                          self.now + delay + k * speed * 0.8, speed)
         half = cell_size(m.n) // 2 - 14
         for k, i in enumerate(m.rules["blocked"] if m.rules else ()):   # a hatched square: out of play
@@ -280,11 +307,29 @@ class App(OnlineMixin):
         strokes = mark_strokes(m.turn, cell_center(i, m.n), self.rng, m.scale)
         for k, stroke in enumerate(strokes):
             self.ink.add(stroke, self.now + k * 0.15, 0.26 if m.turn == "O" else 0.13)
+        if m.mode == "ultimate":
+            b = ultimate.sub(i)
+            m.forced = ultimate.play(m.board, m.won, i, m.turn)
+            if m.won[b] in ("X", "O"):             # a big mark over the small board it claims
+                for k, stroke in enumerate(mark_strokes(m.turn, cell_center(b, 3), self.rng, 0.95)):
+                    self.ink.add(stroke, self.now + 0.3 + k * 0.15, 0.26 if m.turn == "O" else 0.13)
         self.sounds.play("chalk")
         m.phase = "anim"
 
     def after_place(self):
         m = self.match
+        if m.mode == "ultimate":
+            done = ultimate.result(m.won)
+            if done and done[0] == "draw":
+                m.result = done
+                self.finish_round()
+            elif done:
+                self.strike(done[1], done[0], 3)
+                m.result, m.phase = done, "ending"
+            else:
+                m.turn = m.next_mark(m.turn)
+                self.next_turn()
+            return
         if m.rules:
             done = school.result(m.board, m.rules)
             won = done if done and done[0] != "draw" else None
@@ -305,9 +350,9 @@ class App(OnlineMixin):
             m.turn = m.next_mark(m.turn)
             self.next_turn()
 
-    def strike(self, line, mark):
+    def strike(self, line, mark, n=None):
         """The line through a winning row: pink, or white when pink (the triangle) won."""
-        n = self.match.n
+        n = n or self.match.n
         (x1, y1), (x2, y2) = cell_center(line[0], n), cell_center(line[-1], n)
         ex, ey = (x2 - x1) * 0.25, (y2 - y1) * 0.25
         self.ink.add(chalk.line((x1 - ex, y1 - ey), (x2 + ex, y2 + ey), 9, CHALK if mark == "T" else PINK,
@@ -323,8 +368,8 @@ class App(OnlineMixin):
             m.banner = "it's a draw"
             self.sounds.play("draw")
         else:
-            m.banner = "you win!" if m.mode == "cpu" and who == "X" else f"{m.name(who)} wins!"
-            self.sounds.play("lose" if m.mode == "cpu" and who != "X" else "win")
+            m.banner = "you win!" if m.vs_computer and who == "X" else f"{m.name(who)} wins!"
+            self.sounds.play("lose" if m.vs_computer and who != "X" else "win")
             self.shake = 0.25
             k = m.score[who] - 1
             if k < 15 and m.players == 2:
@@ -428,6 +473,8 @@ class App(OnlineMixin):
             m.clock_left = max(0.0, m.clock_left - dt)
             if not m.clock_left:                           # out of time: a move is made for you
                 self.place(self.rng.choice(school.legal(m.board, m.rules)))
+        elif m.phase == "cpu" and self.now >= m.wait_until and m.mode == "ultimate":
+            self.place(ultimate.choose(m.board, m.won, m.forced, m.turn, m.level, self.rng))
         elif m.phase == "cpu" and self.now >= m.wait_until and m.rules:
             level = school.LEVELS[m.level]
             self.place(school.teacher_move(m.board, m.rules, m.turn, level["teacher"], self.rng, level.get("slip")))
@@ -544,6 +591,8 @@ class App(OnlineMixin):
             return None
         if m.rules:
             return school.drop(m.board, m.rules, i)
+        if m.mode == "ultimate":
+            return i if i in ultimate.legal(m.board, m.won, m.forced) else None
         return None if m.board[i] else i
 
     # ---------------------------------------------------------- drawing
@@ -582,6 +631,9 @@ class App(OnlineMixin):
             self.blit_text(self.message or f"{total} of {3 * len(SCHOOL_ORDER)} stars", 24, (300, 142),
                            PINK if self.message else DIM)
             self.draw_school_marks()
+        elif scene == "ultimate":
+            self.blit_text("ultimate", 64, (300, 100), kind="title")
+            self.blit_text("nine boards in one", 26, (300, 170), DIM)
         elif scene == "levels":
             self.blit_text("pick your opponent", 56, (300, 110), kind="title")
             words = ("you draw X and the computer draws O" if self.players == 2
@@ -644,6 +696,14 @@ class App(OnlineMixin):
             self.draw_online_header()
         else:
             self.draw_header()
+        if m.mode == "ultimate" and m.phase in ("play", "cpu"):   # the small boards you may play in
+            boards = {ultimate.sub(i) for i in ultimate.legal(m.board, m.won, m.forced)}
+            size = cell_size(3)
+            for b in boards:
+                x, y = cell_center(b, 3)
+                glow = pg.Surface((size - 10, size - 10), pg.SRCALPHA)
+                glow.fill((*COLOR[m.turn], 26))
+                c.blit(glow, (x - size // 2 + 5, y - size // 2 + 5))
         c.blit(self.layer, (0, 0))
         self.draw_cursor()
         if self.eraser_at:
@@ -686,7 +746,7 @@ class App(OnlineMixin):
             self.blit_text(f"level {m.level + 1}: {level['name']}", 26, (300, 104), YELLOW)
             self.blit_text(level["about"], 22, (300, 134), DIM)
             return
-        self.blit_text(f"round {m.round}", 26, (300, 104), DIM)
+        self.blit_text(f"round {m.round}" + (" · ultimate" if m.mode == "ultimate" else ""), 26, (300, 104), DIM)
         if m.score["draw"]:
             self.blit_text(f"draws {m.score['draw']}", 22, (300, 134), DIM)
 
@@ -737,7 +797,7 @@ class App(OnlineMixin):
         # the line under the board
         if m.phase == "over":
             who = m.result[0]
-            color = DIM if who == "draw" else PINK if (m.mode in ("cpu", "school") and who != "X") else COLOR[who]
+            color = DIM if who == "draw" else PINK if (m.vs_computer and who != "X") else COLOR[who]
             self.blit_text(m.banner, 54, (300, 676), color, "title")
             self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 722),
                            YELLOW if m.hint else DIM)
@@ -745,10 +805,13 @@ class App(OnlineMixin):
             who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
             self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 686), COLOR[m.turn] if m.players > 2 else YELLOW)
         elif m.phase in ("play", "anim", "intro") and m.human_turn():
-            words = "your move" if m.mode in ("cpu", "school") else f"{m.name(m.turn)}, your move"
+            words = "your move" if m.vs_computer else f"{m.name(m.turn)}, your move"
             if m.clock_left and m.phase == "play":
                 words += f"  {math.ceil(m.clock_left)}"
             self.blit_text(words, 30, (300, 686), PINK if 0 < m.clock_left <= 1.5 else COLOR[m.turn])
+            if m.mode == "ultimate":
+                free = m.forced is None or m.won[m.forced]
+                self.blit_text("any open board" if free else "play in the lit board", 22, (300, 720), DIM)
 
 
 def star(surf, center, radius, color, filled=True):

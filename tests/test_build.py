@@ -123,3 +123,5 @@ def test_apk_build_lets_windows_run_gradlew_from_the_project(monkeypatch, tmp_pa
     build.build_apk("snake")
     assert len(envs) == 2
     assert all(env is not None and "NoDefaultCurrentDirectoryInExePath" not in env for env in envs)
+    # no Gradle left running afterwards, holding files the next build needs to replace
+    assert all("-Dorg.gradle.daemon=false" in env["GRADLE_OPTS"] for env in envs)

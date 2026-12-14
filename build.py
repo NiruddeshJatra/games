@@ -269,6 +269,8 @@ def build_apk(name):
     bubblewrap = shutil.which("bubblewrap") or sys.exit("Bubblewrap missing: npm i -g @bubblewrap/cli")
     # Bubblewrap starts "gradlew.bat" by bare name, which this setting stops Windows finding in the project
     env = {k: v for k, v in os.environ.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
+    # and no Gradle left running afterwards: on Windows it keeps files locked that the next build replaces
+    env["GRADLE_OPTS"] = (env.get("GRADLE_OPTS", "") + " -Dorg.gradle.daemon=false").strip()
     for step in (["update", "--skipVersionUpgrade"], ["build"]):
         subprocess.run([bubblewrap, *step, f"--directory={folder}", f"--manifest={manifest}"],
                        cwd=folder, env=env, check=True)

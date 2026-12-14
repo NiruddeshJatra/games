@@ -76,3 +76,36 @@ def test_page_links_the_manifest_and_starts_the_offline_cache():
     assert '<link rel="manifest" href="manifest.webmanifest">' in page
     assert 'register("sw.js")' in page
     assert "postMessage({ keep:" in page      # what loaded before the worker started gets kept too
+
+
+def test_android_app_opens_the_game_on_the_site_full_screen():
+    app = build.apk_manifest("tic-tac-toe")
+    assert app["packageId"] == "space.niruddeshjatra.tictactoe"      # Java names: no dashes
+    assert app["host"] == "niruddeshjatra.space" and app["startUrl"] == "/games/tic-tac-toe/"
+    assert app["fullScopeUrl"] == "https://niruddeshjatra.space/games/tic-tac-toe/"
+    assert app["iconUrl"] == "https://niruddeshjatra.space/games/tic-tac-toe/icon-512.png"
+    assert app["webManifestUrl"] == "https://niruddeshjatra.space/games/tic-tac-toe/manifest.webmanifest"
+    assert app["display"] == "fullscreen" and app["orientation"] == "portrait"
+    assert app["name"] == app["launcherName"] == "Tic Tac Toe"
+    assert app["themeColor"] == app["backgroundColor"] == build.GAMES["tic-tac-toe"]["page"]
+    assert app["signingKey"] == {"path": str(build.APK_KEY), "alias": build.APK_KEY_ALIAS}
+    assert app["enableNotifications"] is False
+    ids = {build.apk_manifest(g)["packageId"] for g in build.GAMES}
+    assert len(ids) == len(build.GAMES)                             # one app per game
+
+
+def test_site_vouches_for_the_apps_signed_with_the_key():
+    links = build.asset_links("AA:BB")
+    assert {link["target"]["package_name"] for link in links} == {build.apk_manifest(g)["packageId"] for g in build.GAMES}
+    for link in links:
+        assert link["relation"] == ["delegate_permission/common.handle_all_urls"]
+        assert link["target"] == {"namespace": "android_app", "package_name": link["target"]["package_name"],
+                                  "sha256_cert_fingerprints": ["AA:BB"]}
+
+
+def test_fingerprint_is_read_from_apksigner_in_assetlinks_format():
+    report = ("Signer #1 certificate DN: CN=niruddeshjatra.space\n"
+              "Signer #1 certificate SHA-256 digest: 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9\n"
+              "Signer #1 certificate SHA-1 digest: 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d\n")
+    assert build.fingerprint_from(report) == ("0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9:"
+                                              "0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9")

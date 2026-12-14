@@ -17,6 +17,7 @@ that name as its own test server and the game never finishes loading).
 import ast
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -137,6 +138,8 @@ def fill_loader(name):
     tips = [t for t in how_to(name) if len(t) <= 220]          # cards short enough to read in 5 seconds
     html = page.read_text(encoding="utf-8")
     html = html.replace("__NJ_ARCHIVE_BYTES__", str(archive)).replace("__NJ_TIPS__", json.dumps(tips))
+    if not (page.parent / "loader.ogg").exists():               # no music: don't ask for it (a 404 in the console)
+        html = re.sub(r'\s*<audio id="ld-music"[^>]*></audio>', "", html)
     page.write_text(html, encoding="utf-8")
 
 

@@ -8,7 +8,7 @@ import pygame as pg
 
 from engine.sound import Mixer
 
-from . import logic, paper, store
+from . import logic, notebook, paper, store
 from .online import ONLINE_SCENES, OnlineMixin
 from .paper import ACCENT, H, INK as PEN, PAPER, PENCIL, RED, W
 from .ui import BOARD, INK, OK_KEYS, WEB, Button, Ink, Screen, box_rect, dot_pos, edge_at, edge_ends, gap
@@ -16,7 +16,9 @@ from .ui import BOARD, INK, OK_KEYS, WEB, Button, Ink, Screen, box_rect, dot_pos
 LEVELS = [("easy", "Easy", "makes plenty of mistakes"),
           ("medium", "Medium", "never hands you a box early"),
           ("hard", "Hard", "counts the chains at the end")]
-HOW_TO = ["Take turns drawing a line between two dots next to each other.",
+HOW_TO = ["Notebook: ten pages against the computer, each with something new. Take more points "
+          "than the computer to clear a page. Stars for clearing it, then for 60% and 75% of the points.",
+          "Take turns drawing a line between two dots next to each other.",
           "Draw the fourth side of a box and it is yours: it gets coloured in and you move again.",
           "When every box is taken, most boxes wins the round. A tie for most is a draw.",
           "2 players: 4x4 boxes. 3 players: 5x5. 4 players: 6x6.",
@@ -33,14 +35,17 @@ CREDITS = [("Dots & Boxes, notebook edition", 34, PEN, "title"),
            ("more games at niruddeshjatra.space/games", 24, ACCENT, "hand")]
 
 
+NOTEBOOK_ORDER = [str(k + 1) for k in range(len(notebook.LEVELS))]   # pages as the save file names them
+
 # a tap that started the game reaches it in its first moment; one made during loading never does
 START_TAP = 1.0
 
 
 class Match:
     def __init__(self, mode, level, players=2):
-        self.mode, self.level, self.players = mode, level, players   # mode: "cpu" or "online"
-        self.n = logic.SIZES[players]
+        self.mode, self.level, self.players = mode, level, players   # mode: cpu, online or notebook
+        self.page = notebook.LEVELS[level] if mode == "notebook" else None
+        self.n = self.page["n"] if self.page else logic.SIZES[players]
         self.marks = logic.INKS[:players]
         self.lines = [""] * logic.edge_count(self.n)
         self.boxes = [""] * (self.n * self.n)
@@ -55,9 +60,11 @@ class Match:
         self.phase = "intro"                      # intro, play, cpu, anim, over, erase (online: live, ...)
         self.wait_until = self.erase_at = 0.0
         self.banner, self.hint = "", ""
+        self.chain, self.clock_left = 0, 0.0      # boxes in a row this turn; seconds left (blitz)
+        self.cleared = False                      # notebook: this page was won
 
     def name(self, mark):
-        if self.mode == "cpu":
+        if self.mode in ("cpu", "notebook"):
             if mark == self.marks[0]:
                 return "you"
             return "computer" if self.players == 2 else f"computer {self.marks.index(mark)}"
@@ -141,14 +148,20 @@ class App(OnlineMixin):
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
         elif scene == "menu":
-            items = [("play vs computer", lambda: self.go("levels")),
+            items = [("notebook", lambda: self.go("notebook")),
+                     ("play vs computer", lambda: self.go("levels")),
                      ("play online", self.open_online),
                      ("leaderboard", lambda: self.go("leaderboard")),
                      ("how to play", lambda: self.go("howto")),
                      ("settings", lambda: self.go("settings")),
                      ("credits", lambda: self.go("credits"))]
-            self.buttons = [Button(label, (300, 262 + k * 68), action, size=(330, 52), seed=k + 1)
+            self.buttons = [Button(label, (300, 252 + k * 62), action, size=(330, 50), seed=k + 1)
                             for k, (label, action) in enumerate(items)]
+        elif scene == "notebook":
+            self.buttons = [Button(str(k + 1), (175 + (k % 2) * 250, 214 + (k // 2) * 92),
+                                   lambda k=k: self.open_page(k), size=(230, 76),
+                                   sub=page["name"], seed=60 + k) for k, page in enumerate(notebook.LEVELS)]
+            self.buttons.append(back)
         elif scene == "levels":
             self.buttons = []                      # vs computer is always one-on-one
             for k, (level, label, about) in enumerate(LEVELS):
@@ -166,6 +179,12 @@ class App(OnlineMixin):
         else:
             self.buttons = []
 
+    def open_page(self, k):
+        if store.unlocked(self.data, NOTEBOOK_ORDER, k):
+            self.start("notebook", k)
+        else:
+            self.message = f"clear page {k} first"
+
     def player_buttons(self, y, scene):
         """The "2 / 3 / 4 players" choice: three small buttons in a row."""
         def pick(k):
@@ -176,7 +195,7 @@ class App(OnlineMixin):
                        seed=150 + k, on=k == self.players) for k in (2, 3, 4)]
 
     def start(self, mode, level=None, players=None):
-        self.match = Match(mode, level, 2 if mode == "cpu" else players or self.players)   # vs computer: one-on-one
+        self.match = Match(mode, level, 2 if mode in ("cpu", "notebook") else players or self.players)   # vs computer: one-on-one
         self.cursor = 0
         self.layer.fill((0, 0, 0, 0))
         self.ink.queue.clear()
@@ -186,8 +205,8 @@ class App(OnlineMixin):
                                   Button("leave match", (300, 430), self.leave_match, size=(420, 58), seed=44)]
         else:
             self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
-                                  Button("restart match", (300, 430), lambda: self.start(mode, level, players),
-                                         seed=42),
+                                  Button("restart page" if mode == "notebook" else "restart match", (300, 430),
+                                         lambda: self.start(mode, level, players), seed=42),
                                   Button("main menu", (300, 510), self.quit_match, seed=43)]
         self.go("play")
         self.begin_round()
@@ -227,11 +246,29 @@ class App(OnlineMixin):
 
     def begin_round(self, fast=False):
         m = self.match
-        m.lines, m.boxes = [""] * logic.edge_count(m.n), [""] * (m.n * m.n)
+        if m.page:
+            m.lines, m.boxes = notebook.setup(m.page)
+            self.page_dots = self.dots_for(m)
+            for e in m.page["inked"]:
+                self.ink.add(paper.line(*edge_ends(e, m.n), 5, PENCIL, self.rng, wobble=1.0), self.now, 0.1)
+        else:
+            m.lines, m.boxes = [""] * logic.edge_count(m.n), [""] * (m.n * m.n)
         m.taken = dict.fromkeys(m.marks, 0)
         m.turn, m.result, m.got, m.phase = m.starter, None, 0, "intro"
         m.wait_until = self.now + (0.15 if fast else 0.4)
         self.sounds.play("paper")
+
+    def dots_for(self, m):
+        """A page's dots: only those on the corner of a box that is still on the page."""
+        surf = pg.Surface((W, H), pg.SRCALPHA)
+        n = m.n
+        for r in range(n + 1):
+            for c in range(n + 1):
+                around = [(r - dr) * n + (c - dc) for dr in (0, 1) for dc in (0, 1)
+                          if 0 <= r - dr < n and 0 <= c - dc < n]
+                if any(m.boxes[b] != logic.BLOCK for b in around):
+                    pg.draw.circle(surf, PEN, dot_pos(r, c, n), 6 if n < 6 else 5)
+        return surf
 
     def next_turn(self):
         m = self.match
@@ -239,6 +276,7 @@ class App(OnlineMixin):
             m.phase = "live"
         elif m.human_turn():
             m.phase = "play"
+            m.clock_left = m.page["clock"] if m.page else 0.0
         else:
             m.phase, m.wait_until = "cpu", self.now + self.rng.uniform(0.35, 0.7)
 
@@ -264,13 +302,19 @@ class App(OnlineMixin):
             self.place_online(edge)
             return
         m.got = logic.apply(m.lines, m.boxes, edge, m.turn, m.n)
-        m.taken[m.turn] += m.got
+        if m.page:
+            m.taken[m.turn] = notebook.points(m.boxes, m.turn, m.page)
+        else:
+            m.taken[m.turn] += m.got
+        m.chain = m.chain + m.got if m.got else 0
         self.draw_line(edge, m.turn)
         m.phase = "anim"
 
     def after_place(self):
         m = self.match
         if all(m.boxes):
+            if m.page:                           # recount: a page can be finished from outside a move
+                m.taken = {mark: notebook.points(m.boxes, mark, m.page) for mark in m.marks}
             top = max(m.taken.values())
             leaders = [mark for mark in m.marks if m.taken[mark] == top]
             m.result = leaders[0] if len(leaders) == 1 else "draw"
@@ -296,14 +340,42 @@ class App(OnlineMixin):
             m.banner = "you win!" if m.mode == "cpu" and who == me else f"{m.name(who)} wins!"
             self.sounds.play("lose" if m.mode == "cpu" and who != me else "win")
             self.shake = 0.2
+        if m.page:
+            self.finish_page()
         if m.mode == "cpu":
             outcome = "win" if who == me else "draw" if who == "draw" else "loss"
             if store.record(self.data, m.level, outcome) and self.data["streak"] >= 2:
                 m.hint = f"new best: {self.data['streak']} wins in a row!"
             store.save(self.data)
 
+    def finish_page(self):
+        """One round is a page: more points than the computer clears it and earns stars."""
+        m = self.match
+        mine, theirs = m.taken["blue"], m.taken["red"]
+        stars = notebook.stars(mine, theirs, m.page)
+        if not stars:
+            m.banner = "the computer wins" if theirs > mine else "a tie"
+            m.hint = "tap or press Enter to try the page again"
+            return
+        m.cleared = True
+        better = store.award(self.data, NOTEBOOK_ORDER[m.level], stars)
+        store.save(self.data)
+        m.banner = "page cleared!"
+        last = m.level + 1 == len(notebook.LEVELS)
+        m.hint = (f"{stars} star{'s' if stars > 1 else ''}{' - a new best' if better else ''}. "
+                  + ("you filled the notebook!" if last else "tap for the next page"))
+
     def next_round(self):
         m = self.match
+        if m.page:
+            if not m.cleared:
+                self.start("notebook", m.level)
+            elif m.level + 1 < len(notebook.LEVELS):
+                self.start("notebook", m.level + 1)
+            else:
+                self.quit_match()
+                self.go("notebook")
+            return
         m.starter = m.next_mark(m.starter)
         m.round += 1
         m.phase, m.erase_at = "erase", self.now
@@ -357,8 +429,13 @@ class App(OnlineMixin):
             self.next_turn()
         elif m.phase == "anim" and not self.ink.busy():
             self.after_place()
+        elif m.phase == "play" and m.clock_left:
+            m.clock_left = max(0.0, m.clock_left - dt)
+            if not m.clock_left:                           # out of time: a line is drawn for you
+                self.place(self.rng.choice(logic.free(m.lines)))
         elif m.phase == "cpu" and self.now >= m.wait_until:
-            self.place(logic.choose_edge(m.lines, m.boxes, m.n, m.level, self.rng))
+            level = m.page["teacher"] if m.page else m.level
+            self.place(logic.choose_edge(m.lines, m.boxes, m.n, level, self.rng))
         elif m.phase == "erase":
             self.update_erase()
 
@@ -432,7 +509,7 @@ class App(OnlineMixin):
             (a1, b1), (a2, b2) = edge_ends(e, m.n)
             x, y = (a1 + a2) / 2 - here[0], (b1 + b2) / 2 - here[1]
             ahead = x * dx + y * dy
-            if ahead <= 1:
+            if ahead <= 1 or m.lines[e] == logic.BLOCK:
                 continue
             d = ahead + 2 * abs(x * dy - y * dx)          # prefer straight ahead
             if best_d is None or d < best_d:
@@ -504,6 +581,12 @@ class App(OnlineMixin):
             self.blit_text("Dots & Boxes", 88, (300, 118), kind="title")
             self.blit_text("a graph-paper classic", 28, (300, 208), PENCIL)
             self.blit_text(self._record_line(), 22, (300, 706), PENCIL)
+        elif scene == "notebook":
+            self.blit_text("notebook", 60, (300, 82), kind="title")
+            total = sum(self.data["stars"].get(k, 0) for k in NOTEBOOK_ORDER)
+            self.blit_text(self.message or f"{total} of {3 * len(NOTEBOOK_ORDER)} stars", 24, (300, 142),
+                           RED if self.message else PENCIL)
+            self.draw_page_marks()
         elif scene == "levels":
             self.blit_text("pick your opponent", 56, (300, 110), kind="title")
             self.blit_text("you draw in blue, the computer in red", 24, (300, 252), PENCIL)
@@ -514,12 +597,8 @@ class App(OnlineMixin):
                 self.blit_text(f"best win streak vs computer: {best}", 24, (300, 470), PENCIL)
         elif scene == "howto":
             self.blit_text("how to play", 64, (300, 100), kind="title")
-            y = 170
-            for para in HOW_TO:
-                for line in paper.wrap(para, 25, 480):
-                    self.blit_text(line, 25, (300, y))
-                    y += 31
-                y += 12
+            for line, y, size in self.howto_lines():
+                self.blit_text(line, size, (300, y))
         elif scene == "credits":
             self.blit_text("credits", 64, (300, 110), kind="title")
             y = 200
@@ -527,6 +606,33 @@ class App(OnlineMixin):
                 if words:
                     self.blit_text(words, size, (300, y), color, kind)
                 y += size + 18
+
+    def howto_lines(self):
+        """The how-to text as (line, y, size), at the largest size that ends above the back button."""
+        for size in range(25, 17, -1):
+            y, out = 170, []
+            for para in HOW_TO:
+                for line in paper.wrap(para, size, 500):
+                    out.append((line, y, size))
+                    y += size + 6
+                y += size // 2
+            if y - size // 2 < 640:
+                return out
+        return out
+
+    def draw_page_marks(self):
+        """Each page's best stars in its corner, or a padlock while it is closed."""
+        c = self.canvas
+        for k, button in enumerate(self.buttons[:len(NOTEBOOK_ORDER)]):
+            r = button.rect
+            if not store.unlocked(self.data, NOTEBOOK_ORDER, k):
+                body = pg.Rect(r.right - 30, r.top + 14, 18, 14)
+                pg.draw.arc(c, PENCIL, (body.left + 3, body.top - 9, 12, 16), 0, math.pi, 2)
+                pg.draw.rect(c, PENCIL, body)
+                continue
+            got = self.data["stars"].get(NOTEBOOK_ORDER[k], 0)
+            for i in range(3):
+                star(c, (r.right - 20 - (2 - i) * 18, r.top + 16), 7, ACCENT if i < got else PENCIL, i < got)
 
     def _record_line(self):
         totals = {o: sum(row[o] for row in self.data["record"].values()) for o in store.OUTCOMES}
@@ -543,7 +649,10 @@ class App(OnlineMixin):
             self.draw_header()
         c.blit(self.layer, (0, 0))
         self.draw_cursor()
-        c.blit(self.dots[m.n], (0, 0))
+        c.blit(self.page_dots if m.page else self.dots[m.n], (0, 0))
+        for b in m.page["gold"] if m.page else ():          # a gold star: this box is worth 2
+            r = box_rect(b, m.n)
+            star(c, r.center, max(9, r.width // 5), ACCENT, not m.boxes[b])
         if self.eraser_at:
             x, y = self.eraser_at
             c.blit(self.eraser, (x - 50, y - 20))
@@ -560,6 +669,17 @@ class App(OnlineMixin):
     def draw_header(self):
         m = self.match
         live = m.phase in ("play", "cpu", "anim", "intro")
+        if m.page:
+            self.draw_chips([(mark, m.name(mark), f"{m.taken[mark]} points", False) for mark in m.marks],
+                            m.turn if live else None)
+            self.canvas.blit(self.pause_icon, (276, 26))
+            self.blit_text(f"page {m.level + 1}", 24, (96, 38), PENCIL)
+            self.blit_text(m.page["name"], 20, (96, 62), PENCIL)
+            two, three = notebook.targets(m.page)
+            self.blit_text(f"of {notebook.total(m.page)}: {two} for 2 stars", 18, (512, 38), PENCIL)
+            self.blit_text(f"{three} for 3 stars", 18, (512, 60), PENCIL)
+            self.blit_text(m.page["about"], 20, (300, 658), PENCIL)
+            return
         self.draw_chips([(mark, m.name(mark), f"{m.taken[mark]} boxes · won {m.score[mark]}", False)
                          for mark in m.marks], m.turn if live else None)
         self.canvas.blit(self.pause_icon, (276, 26))
@@ -611,13 +731,26 @@ class App(OnlineMixin):
             self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 736),
                            ACCENT if m.hint else PENCIL)
         elif self.now < m.again_until and m.phase in ("play", "cpu", "anim"):
-            words = "a box! go again" if m.human_turn() else f"{m.name(m.turn)} goes again"
+            if m.chain >= 2:
+                words = f"chain x{m.chain}!" + (" go again" if m.human_turn() else "")
+            else:
+                words = "a box! go again" if m.human_turn() else f"{m.name(m.turn)} goes again"
             self.blit_text(words, 30, (300, 700), INK[m.turn])
         elif m.phase == "cpu":
             who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
             self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 700), INK[m.turn])
         elif m.phase in ("play", "anim", "intro") and m.human_turn():
-            self.blit_text("your move", 30, (300, 700), INK[m.turn])
+            words = "your move"
+            if m.clock_left and m.phase == "play":
+                words += f"  {math.ceil(m.clock_left)}"
+            self.blit_text(words, 30, (300, 700), RED if 0 < m.clock_left <= 1.5 else INK[m.turn])
+
+
+def star(surf, center, radius, color, filled=True):
+    x, y = center
+    pts = [(x + math.sin(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45),
+            y - math.cos(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45)) for k in range(10)]
+    pg.draw.polygon(surf, color, pts, 0 if filled else 2)
 
 
 async def main():

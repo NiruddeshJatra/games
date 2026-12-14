@@ -152,3 +152,44 @@ def test_stars_for_a_finished_run():
     assert run.stars() == 3
     run.done = "crash"
     assert run.stars() == 0
+
+
+def _feed_open(run, rng):
+    s = run.state["snakes"]["1"]
+    s["body"] = [[5, 15], [4, 15], [3, 15]] + s["body"][3:]
+    s["dir"] = s["next"] = [1, 0]
+    return _feed(run, rng)
+
+
+def test_a_shrink_pill_comes_every_fifth_bite_from_level_four():
+    for level, expect in ((2, False), (3, True)):
+        rng = random.Random(8)
+        run = campaign.Run(level, rng)
+        for _ in range(5):
+            _feed_open(run, rng)
+        assert (run.pill is not None) is expect
+    assert run.pill not in run.state["food"] and tuple(run.pill) not in logic.walls(run.state)
+
+
+def test_the_pill_cuts_three_off_the_tail_but_never_below_three():
+    rng = random.Random(9)
+    run = campaign.Run(3, rng)
+    s = run.state["snakes"]["1"]
+    s["body"] = [[5, 15]] + [[4 - k, 15] for k in range(3)] + [[1, 16 + k] for k in range(3)]   # 7 long
+    s["dir"] = s["next"] = [1, 0]
+    run.state["food"] = [[0, 0]]
+    run.pill, run.pill_left = [6, 15], campaign.PILL_TIME
+    events = run.update(campaign.tick(0), rng)
+    assert "shrink" in events and len(s["body"]) == 4 and run.pill is None
+    s["body"] = [[6, 15], [5, 15], [4, 15]]
+    run.pill, run.pill_left = [7, 15], campaign.PILL_TIME
+    run.update(campaign.tick(0), rng)
+    assert len(s["body"]) == 3
+
+
+def test_the_pill_fades():
+    rng = random.Random(10)
+    run = campaign.Run(3, rng)
+    run.pill, run.pill_left = [20, 20], 0.05
+    run.update(0.06, rng)
+    assert run.pill is None

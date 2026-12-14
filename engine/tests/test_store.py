@@ -93,3 +93,14 @@ def test_a_level_opens_once_the_one_before_it_is_cleared():
     assert [store.unlocked(data, order, k) for k in range(3)] == [True, False, False]
     store.award(data, "1", 1)
     assert [store.unlocked(data, order, k) for k in range(3)] == [True, True, False]
+
+
+def test_game_options_survive_a_save_and_damaged_ones_are_dropped(tmp_path):
+    path = tmp_path / "save.json"
+    data = store.load("k", LEVELS, str(path))
+    assert data["options"] == {}
+    data["options"] = {"speed": "fast", "best": 12, "wrap": True}
+    store.save("k", data, str(path))
+    assert store.load("k", LEVELS, str(path))["options"] == {"speed": "fast", "best": 12, "wrap": True}
+    path.write_text(json.dumps({"options": {"speed": "slow", "best": -3, "x": [1], "y": None, "z": 1.5}}))
+    assert store.load("k", LEVELS, str(path))["options"] == {"speed": "slow"}

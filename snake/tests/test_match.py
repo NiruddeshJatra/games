@@ -137,3 +137,72 @@ def test_clearing_the_last_level_goes_back_to_the_level_grid(app):
     _clear(app)
     app.key(pg.K_RETURN)
     assert app.scene == "campaign"
+
+
+# ---------------------------------------------------------------- speed, practice, closing walls, ghosts
+
+def test_speed_setting_cycles_is_saved_and_paces_the_computer_match(app):
+    app.go("settings")
+    speed = next(b for b in app.buttons if b.label.startswith("speed"))
+    assert speed.label == "speed: classic"
+    app.press(speed)
+    assert speed.label == "speed: fast" and store.load()["options"]["speed"] == "fast"
+    app.press(speed)
+    app.press(speed)
+    assert speed.label == "speed: classic"
+    app.data["options"]["speed"] = "slow"
+    app.start("cpu", "easy")
+    m = app.match
+    m.count = 0
+    app.update(0.01)
+    tick0 = m.state["tick"]
+    app.update(logic.TICK * 1.2)                     # one classic step, but less than a slow one
+    assert m.state["tick"] == tick0
+
+
+def test_practice_wraps_round_and_keeps_the_best_length(app):
+    assert "practice" in _labels(app)
+    app.press(next(b for b in app.buttons if b.label == "practice"))
+    m = app.match
+    assert app.scene == "play" and m.mode == "practice" and m.state["wrap"]
+    m.count = 0
+    app.update(0.01)
+    s = m.state["snakes"]["1"]
+    s["body"] = [[29, 10], [28, 10], [27, 10], [26, 10], [26, 11], [27, 11], [28, 11]]
+    s["dir"] = s["next"] = [1, 0]
+    m.state["food"] = [[5, 5]]
+    app.update(logic.TICK * 1.01)
+    assert s["alive"] and s["body"][0] == [0, 10]    # round the edge, not into it
+    s["body"] = [[27, 10], [27, 11], [28, 11], [28, 10], [28, 9]]
+    s["dir"] = s["next"] = [1, 0]                    # straight into its own body
+    app.update(logic.TICK * 1.01)
+    assert m.phase == "over" and app.data["options"]["practice_best"] == 7
+    assert store.load()["options"]["practice_best"] == 7
+    app.draw()
+    app.key(pg.K_RETURN)
+    assert app.match.mode == "practice" and app.match.phase == "count"
+
+
+def test_walls_close_in_late_in_a_match_against_the_computer(app):
+    app.start("cpu", "easy")
+    m = app.match
+    m.count = 0
+    app.update(0.01)
+    m.clock = logic.TIME_LIMIT - logic.CLOSE_AFTER - 0.01
+    for _ in range(10):
+        app.update(0.02)
+    assert m.state["rings"] >= 1
+    app.draw()
+
+
+def test_snakes_leave_a_faint_trail_on_the_lcd(app):
+    app.start("cpu", "easy")
+    m = app.match
+    m.count = 0
+    app.update(0.01)
+    for _ in range(3):
+        app.update(logic.TICK * 1.01)
+        app.draw()
+    behind = {tuple(c) for k in app.ghosts for c in k}
+    now = {tuple(c) for s in m.state["snakes"].values() for c in s["body"]}
+    assert behind - now                              # cells the snakes just left

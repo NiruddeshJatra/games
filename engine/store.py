@@ -17,7 +17,8 @@ MAX_STARS = 3
 def defaults(levels):
     return {"sound": True, "volumes": dict(VOLUMES), "streak": 0, "best_streak": 0,
             "record": {level: dict.fromkeys(OUTCOMES, 0) for level in levels},
-            "stars": {}}                     # best stars (1-3) per cleared level of a game's campaign
+            "stars": {},                     # best stars (1-3) per cleared level of a game's campaign
+            "options": {}}                   # a game's own settings and bests: text, yes/no or counts
 
 
 def user_path(filename):
@@ -45,6 +46,10 @@ def _merge(saved, levels):
     for key in ("streak", "best_streak"):
         if _count(saved.get(key)):
             data[key] = saved[key]
+    options = saved.get("options")
+    if isinstance(options, dict):
+        data["options"] = {k: v for k, v in options.items()
+                           if isinstance(k, str) and (isinstance(v, (str, bool)) or _count(v))}
     stars = saved.get("stars")
     if isinstance(stars, dict):
         data["stars"] = {k: n for k, n in stars.items()

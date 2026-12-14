@@ -14,24 +14,48 @@ GROW = 2                  # cells gained per food
 TICK = 0.125              # seconds per step
 ONLINE_TICK = 0.16       # a little slower online: turns from other devices take a moment to arrive
 TIME_LIMIT = 120          # seconds; then the longest snake still alive wins
+CLOSE_AFTER, CLOSE_EVERY = 60, 6   # after a minute a ring of wall closes in every 6 seconds...
+MAX_RINGS = 10                     # ...until a 10x10 middle is left: rounds end in a showdown
 DIRS = ([1, 0], [-1, 0], [0, 1], [0, -1])
 STARTS = [([7, 7], [1, 0]), ([22, 22], [-1, 0]), ([22, 7], [0, 1]), ([7, 22], [0, -1])]
 PATTERNS = ("solid", "hollow", "striped", "dotted")   # in seat order
 
 
-def new_game(players, rng=random, walls=()):
+def new_game(players, rng=random, walls=(), wrap=False):
     snakes = {}
     for k in range(players):
         (hx, hy), (dx, dy) = STARTS[k]
         body = [[hx - dx * i, hy - dy * i] for i in range(START_LEN)]
         snakes[str(k + 1)] = {"body": body, "dir": [dx, dy], "next": [dx, dy], "alive": True, "grow": 0}
-    state = {"size": SIZE, "snakes": snakes, "food": [], "tick": 0, "walls": [list(w) for w in walls]}
+    state = {"size": SIZE, "snakes": snakes, "food": [], "tick": 0, "walls": [list(w) for w in walls],
+             "rings": 0, "wrap": wrap}     # rings: how many have closed in; wrap: edges lead round (practice)
     add_food(state, rng)                  # one food at a time, however many snakes
     return state
 
 
 def walls(state):
-    return {tuple(w) for w in state.get("walls", ())}
+    """Wall cells: a level's own, plus the rings that have closed in (worked out, so they never travel online)."""
+    cells = {tuple(w) for w in state.get("walls", ())}
+    rings, n = state.get("rings", 0), state["size"]
+    if rings:
+        cells |= {(x, y) for x in range(n) for y in range(n) if min(x, y, n - 1 - x, n - 1 - y) < rings}
+    return cells
+
+
+def close_in(state, elapsed, rng=random):
+    """Close in the rings due `elapsed` seconds into a round. Returns the seats crushed by one."""
+    due = 0 if elapsed < CLOSE_AFTER else min(MAX_RINGS, int((elapsed - CLOSE_AFTER) // CLOSE_EVERY) + 1)
+    if due <= state.get("rings", 0):
+        return []
+    state["rings"] = due
+    wall = walls(state)
+    dead = sorted(k for k, s in state["snakes"].items() if s["alive"] and tuple(s["body"][0]) in wall)
+    for k in dead:
+        state["snakes"][k]["alive"] = False
+    state["food"] = [f for f in state["food"] if tuple(f) not in wall]
+    if not state["food"]:
+        add_food(state, rng)
+    return dead
 
 
 def blocked(state):
@@ -60,6 +84,8 @@ def step(state, rng=random):
     for k, s in live.items():
         s["dir"] = s["next"]
         head = [s["body"][0][0] + s["dir"][0], s["body"][0][1] + s["dir"][1]]
+        if state.get("wrap"):
+            head = [head[0] % n, head[1] % n]
         heads[k] = head
         s["body"].insert(0, head)
         if s["grow"]:

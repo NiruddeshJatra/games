@@ -1,14 +1,16 @@
 """The solo campaign: ten wall layouts, each with a food goal and a par time.
 
 No pygame in here. A Run plays one level: the snake gets a step faster every
-5 foods, every 7th food brings a bonus that fades after a few seconds, and a
-cleared level earns 1 to 3 stars.
+5 foods, every 7th food brings a bonus that fades after a few seconds, from
+level 4 every 5th food brings a pill that shortens the snake, and a cleared
+level earns 1 to 3 stars.
 """
 from . import logic
 
 START_TICK, MIN_TICK, FASTER = 0.15, 0.07, 0.88     # seconds per step, and the ramp every SPEED_EVERY foods
 SPEED_EVERY = 5
 BONUS_EVERY, BONUS_TIME = 7, 5.0                     # every 7th food a bonus shows, for 5 seconds
+PILL_FROM, PILL_EVERY, PILL_TIME, PILL_CUT = 3, 5, 8.0, 3   # from level 4, every 5th food: a pill, 8 s, -3 tail
 
 
 def _rooms():                                        # a cross with doorways
@@ -66,6 +68,7 @@ class Run:
         self.state = logic.new_game(1, rng, walls=sorted(walls(level)))
         self.eaten, self.elapsed, self.acc = 0, 0.0, 0.0
         self.bonus, self.bonus_left, self.bonus_shown, self.bonus_got = None, 0.0, 0, 0
+        self.pill, self.pill_left = None, 0.0
         self.done = None                                  # "clear" or "crash" once it ends
 
     def update(self, dt, rng):
@@ -79,6 +82,10 @@ class Run:
             self.bonus_left -= dt
             if self.bonus_left <= 0:
                 self.bonus = None
+        if self.pill:
+            self.pill_left -= dt
+            if self.pill_left <= 0:
+                self.pill = None
         while self.acc >= tick(self.eaten) and not self.done:
             self.acc -= tick(self.eaten)
             events += self._step(rng)
@@ -98,18 +105,25 @@ class Run:
                 self.done = "clear"
                 return events + ["clear"]
             if self.eaten % BONUS_EVERY == 0:
-                self._place_bonus(rng)
+                self.bonus = self._free_cell(rng)
+                if self.bonus:
+                    self.bonus_left, self.bonus_shown = BONUS_TIME, self.bonus_shown + 1
+            if self.level >= PILL_FROM and self.eaten % PILL_EVERY == 0:
+                self.pill, self.pill_left = self._free_cell(rng), PILL_TIME
         if self.bonus and s["body"][0] == self.bonus:
             self.bonus, self.bonus_got = None, self.bonus_got + 1
             events.append("bonus")
+        if self.pill and s["body"][0] == self.pill:
+            self.pill = None
+            del s["body"][max(logic.START_LEN, len(s["body"]) - PILL_CUT):]
+            events.append("shrink")
         return events
 
-    def _place_bonus(self, rng):
+    def _free_cell(self, rng):
         taken = logic.blocked(self.state) | {tuple(f) for f in self.state["food"]}
+        taken |= {tuple(c) for c in (self.bonus, self.pill) if c}
         free = [[x, y] for x in range(logic.SIZE) for y in range(logic.SIZE) if (x, y) not in taken]
-        if free:
-            self.bonus, self.bonus_left = rng.choice(free), BONUS_TIME
-            self.bonus_shown += 1
+        return rng.choice(free) if free else None
 
     def stars(self):
         return stars(self.done == "clear", self.elapsed, self.par, self.bonus_shown, self.bonus_got)

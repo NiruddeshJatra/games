@@ -18,9 +18,11 @@ LEVELS = [("easy", "Easy", "wanders off now and then"),
           ("hard", "Hard", "never boxes itself in")]
 HOW_TO = ["Steer your snake to the food. Every bite makes it longer.",
           "Campaign: eat enough food to clear each of 10 levels. Stars for clearing it, for beating "
-          "the par time, and for also catching every blinking bonus.",
+          "the par time, and for also catching every blinking bonus. From level 4, pills shorten you.",
+          "Practice: no edges to hit - they lead round to the other side.",
           "Hit a wall, yourself or another snake and you crash. Two heads meeting both crash.",
-          "Last snake moving wins the round. After 2 minutes the longest snake still moving wins.",
+          "Last snake moving wins the round. After a minute the walls close in; after 2 minutes the "
+          "longest snake still moving wins.",
           "Each player has a pattern: solid, hollow, striped or dotted. Yours is shown at the top.",
           "Play Online: 2 to 4 snakes on one board, with ratings. One player's device runs the "
           "board and the others see it live.",
@@ -34,6 +36,8 @@ CREDITS = [("Snake, pocket LCD edition", 34, PEN, "title"),
            ("more games at", 22, PENCIL, "hand"),
            ("niruddeshjatra.space/games", 22, ACCENT, "hand")]
 
+
+SPEEDS = {"slow": 1.4, "classic": 1.0, "fast": 0.75}   # step time vs computer and in practice
 
 # a tap that started the game reaches it in its first moment; one made during loading never does
 START_TAP = 1.0
@@ -82,6 +86,7 @@ class App(OnlineMixin):
         self.running, self.paused = True, False
         self.now, self.shake, self.flash = 0.0, 0.0, 0.0
         self.burst = []                                 # stars flying after a cleared level: [x, y, vx, vy, life]
+        self.ghosts, self.ghost_key, self.last_cells = [], None, set()   # the LCD's afterimage of moving snakes
         self.match = None
         self.confirm_reset = False
         self.players = 2                                # 2, 3 or 4, chosen before a match
@@ -123,13 +128,14 @@ class App(OnlineMixin):
             self.buttons = self.online_buttons(scene)
         elif scene == "menu":
             items = [("campaign", lambda: self.go("campaign")),
+                     ("practice", lambda: self.start("practice")),
                      ("play vs computer", lambda: self.go("levels")),
                      ("play online", self.open_online),
                      ("leaderboard", lambda: self.go("leaderboard")),
                      ("how to play", lambda: self.go("howto")),
                      ("settings", lambda: self.go("settings")),
                      ("credits", lambda: self.go("credits"))]
-            self.buttons = [Button(label, (300, 292 + k * 56), action, size=(330, 44), seed=k + 1)
+            self.buttons = [Button(label, (300, 284 + k * 52), action, size=(330, 42), seed=k + 1)
                             for k, (label, action) in enumerate(items)]
         elif scene == "campaign":
             self.buttons = [Button(str(k + 1), (175 + (k % 2) * 250, 214 + (k // 2) * 92),
@@ -147,8 +153,9 @@ class App(OnlineMixin):
                                            size=(400, 86), sub=about, seed=k + 11))
             self.buttons.append(back)
         elif scene == "settings":
-            self.buttons = [Button(self._sound_label(), (300, 280), self.toggle_sound, seed=31),
-                            Button("reset my record", (300, 370), self.reset_record, seed=32), back]
+            self.buttons = [Button(self._sound_label(), (300, 260), self.toggle_sound, seed=31),
+                            Button(f"speed: {self.speed()}", (300, 340), self.cycle_speed, seed=33),
+                            Button("reset my record", (300, 420), self.reset_record, seed=32), back]
         elif scene in ("howto", "credits"):
             self.buttons = [back]
         else:
@@ -173,7 +180,7 @@ class App(OnlineMixin):
         old = self.match
         if old and old.chan:
             old.chan.close()
-        count = 1 if mode == "solo" else 2 if mode == "cpu" else players or self.players   # vs computer: one-on-one
+        count = 1 if mode in ("solo", "practice") else 2 if mode == "cpu" else players or self.players   # vs computer: one-on-one
         self.match = Match(mode, level, count)
         self.paused, self.confirm_leave = False, False
         if mode == "online":
@@ -181,7 +188,8 @@ class App(OnlineMixin):
                                   Button("leave match", (300, 430), self.leave_match, size=(420, 58), seed=44)]
         else:
             self.pause_buttons = [Button("resume", (300, 350), self.resume, seed=41),
-                                  Button("restart level" if mode == "solo" else "restart match", (300, 430),
+                                  Button({"solo": "restart level", "practice": "start over"}.get(mode, "restart match"),
+                                         (300, 430),
                                          lambda: self.start(mode, level, players), seed=42),
                                   Button("main menu", (300, 510), self.quit_match, seed=43)]
             self.begin_round()
@@ -201,6 +209,19 @@ class App(OnlineMixin):
     def _sound_label(self):
         return f"sound: {'on' if self.data['sound'] else 'off'}"
 
+    def speed(self):
+        speed = self.data["options"].get("speed")
+        return speed if speed in SPEEDS else "classic"
+
+    def step_time(self):
+        return logic.TICK * SPEEDS[self.speed()]
+
+    def cycle_speed(self):
+        names = list(SPEEDS)
+        self.data["options"]["speed"] = names[(names.index(self.speed()) + 1) % len(names)]
+        store.save(self.data)
+        self.buttons[1].label = f"speed: {self.speed()}"
+
     def toggle_sound(self):
         self.data["sound"] = self.sounds.enabled = not self.data["sound"]
         self.sounds.play("toggle")
@@ -210,14 +231,15 @@ class App(OnlineMixin):
     def reset_record(self):
         if not self.confirm_reset:
             self.confirm_reset = True
-            self.buttons[1].label = "tap again to erase it"
+            self.buttons[2].label = "tap again to erase it"
             return
-        sound = self.data["sound"]
+        sound, speed = self.data["sound"], self.speed()
         self.data = store.defaults()
         self.data["sound"] = sound
+        self.data["options"]["speed"] = speed
         store.save(self.data)
         self.confirm_reset = False
-        self.buttons[1].label = "record erased"
+        self.buttons[2].label = "record erased"
 
     # ---------------------------------------------------------- a match
 
@@ -226,6 +248,9 @@ class App(OnlineMixin):
         if m.mode == "solo":
             m.run = campaign.Run(m.level, self.rng)
             m.state = m.run.state
+        elif m.mode == "practice":
+            m.state = logic.new_game(1, self.rng, wrap=True)
+            m.longest = logic.START_LEN
         else:
             m.state = logic.new_game(m.players, self.rng)
         m.phase, m.count, m.clock, m.acc, m.result = "count", 3.0, logic.TIME_LIMIT, 0.0, None
@@ -250,8 +275,9 @@ class App(OnlineMixin):
             if st["snakes"][seat]["alive"]:
                 logic.turn(st, seat, logic.bot_dir(st, seat, level, self.rng))
         before = {k: len(s["body"]) + s["grow"] for k, s in st["snakes"].items()}
+        crushed = logic.close_in(st, logic.TIME_LIMIT - m.clock, self.rng)
         dead = logic.step(st, self.rng)
-        self.react(before, dead)
+        self.react(before, sorted(set(dead) | set(crushed)))
 
     def react(self, before, dead):
         m = self.match
@@ -302,7 +328,7 @@ class App(OnlineMixin):
         """A campaign level: the run moves the snake; here it gets its sounds and its ending."""
         m = self.match
         for event in m.run.update(dt, self.rng):
-            if event in ("eat", "bonus"):
+            if event in ("eat", "bonus", "shrink"):
                 self.sounds.play("eat")
             elif event == "crash":
                 self.sounds.play("lose")
@@ -310,6 +336,35 @@ class App(OnlineMixin):
                 vibrate(180)
         if m.run.done:
             self.finish_level()
+
+    def play_practice(self, dt):
+        """Endless and wrapping: it ends only when the snake runs into itself."""
+        m = self.match
+        s = m.state["snakes"]["1"]
+        m.acc += dt
+        while m.acc >= self.step_time() and m.phase == "play":
+            m.acc -= self.step_time()
+            grown = len(s["body"]) + s["grow"]
+            if logic.step(m.state, self.rng):
+                self.sounds.play("lose")
+                self.shake, self.flash = 0.35, 0.25
+                vibrate(180)
+                self.finish_practice()
+            elif len(s["body"]) + s["grow"] > grown:
+                self.sounds.play("eat")
+            m.longest = max(m.longest, len(s["body"]) + s["grow"])
+
+    def finish_practice(self):
+        m = self.match
+        best = self.data["options"].get("practice_best", 0)
+        m.phase = "over"
+        if m.longest > best:
+            self.data["options"]["practice_best"] = best = m.longest
+            store.save(self.data)
+            m.banner = "new best!"
+        else:
+            m.banner = "crashed"
+        m.hint = f"length {m.longest}, best {best} - tap or press Enter to go again"
 
     def finish_level(self):
         m, run = self.match, self.match.run
@@ -368,13 +423,15 @@ class App(OnlineMixin):
                 self.sounds.play("click")
         elif m.phase == "play" and m.mode == "solo":
             self.play_solo(dt)
+        elif m.phase == "play" and m.mode == "practice":
+            self.play_practice(dt)
         elif m.phase == "play":
             me_alive = m.state["snakes"]["1"]["alive"]
             m.acc += dt * (1 if me_alive else 2)           # once you crash, the rest plays out faster
             m.clock -= dt * (1 if me_alive else 2)
             bots = [(str(k), m.level) for k in range(2, m.players + 1)]
-            while m.acc >= logic.TICK and m.phase == "play":
-                m.acc -= logic.TICK
+            while m.acc >= self.step_time() and m.phase == "play":
+                m.acc -= self.step_time()
                 self.tick(bots)
                 w = logic.winner(m.state, time_up=m.clock <= 0)
                 if w is not None:
@@ -574,6 +631,8 @@ class App(OnlineMixin):
             self.draw_online_header()
         elif m.mode == "solo":
             self.draw_solo_header()
+        elif m.mode == "practice":
+            self.draw_practice_header()
         else:
             self.draw_header()
         self.draw_board()
@@ -595,7 +654,8 @@ class App(OnlineMixin):
         st = m.state
         if not st:
             return
-        for wx, wy in st["walls"]:
+        self.draw_ghosts(st)
+        for wx, wy in logic.walls(st):
             r = pg.Rect(BOARD.left + wx * CELL, BOARD.top + wy * CELL, CELL, CELL)
             pg.draw.rect(c, PENCIL, r)
             pg.draw.rect(c, PEN, r, 1)
@@ -604,6 +664,11 @@ class App(OnlineMixin):
             bx = BOARD.left + run.bonus[0] * CELL + CELL // 2
             by = BOARD.top + run.bonus[1] * CELL + CELL // 2
             star(c, (bx, by), CELL // 2 + 1, PEN)
+        if run and run.pill and (run.pill_left > 2 or int(self.now * 8) % 2):
+            px = BOARD.left + run.pill[0] * CELL + CELL // 2
+            py = BOARD.top + run.pill[1] * CELL + CELL // 2
+            pg.draw.circle(c, PEN, (px, py), CELL // 2 - 1, 2)          # a hollow pill: eat it to shrink
+            pg.draw.line(c, PEN, (px - 3, py), (px + 3, py), 2)
         for fx, fy in st["food"]:
             look.food(c, BOARD.left + fx * CELL, BOARD.top + fy * CELL, self.now)
         for seat, s in st["snakes"].items():
@@ -646,6 +711,30 @@ class App(OnlineMixin):
         self.canvas.blit(self.pause_icon, (276, 26))
         self.blit_text(f"round {m.round}", 22, (80, 50), PENCIL)
         self.draw_clock(m.clock)
+
+    def draw_ghosts(self, st):
+        """Cells the snakes have just left, still faintly lit, the way an LCD fades."""
+        key = (id(self.match), st["tick"])
+        if key != self.ghost_key:
+            same_match = self.ghost_key is not None and self.ghost_key[0] == key[0]
+            self.ghosts = ([self.last_cells] + self.ghosts)[:2] if same_match else []
+            self.ghost_key = key
+            self.last_cells = {tuple(c) for s in st["snakes"].values() if s["alive"] for c in s["body"]}
+        for k, cells in enumerate(self.ghosts):
+            color = look.mix(PAPER, PEN, 0.16 if k == 0 else 0.08)
+            for x, y in cells - self.last_cells:
+                pg.draw.rect(self.canvas, color, (BOARD.left + x * CELL + 1, BOARD.top + y * CELL + 1,
+                                                  CELL - 2, CELL - 2))
+
+    def draw_practice_header(self):
+        m = self.match
+        s = m.state["snakes"]["1"]
+        self.canvas.blit(self.pause_icon, (276, 26))
+        self.blit_text("practice", 22, (80, 40), PENCIL)
+        self.blit_text(f"speed: {self.speed()}", 18, (80, 64), PENCIL)
+        self.blit_text(f"best {self.data['options'].get('practice_best', 0)}", 22, (526, 50), PENCIL)
+        self.blit_text(f"length {len(s['body']) + s['grow']}", 30, (300, 112), PEN, "title")
+        self.blit_text("the edges lead round", 18, (300, 144), PENCIL)
 
     def draw_solo_header(self):
         m = self.match
@@ -700,7 +789,9 @@ class App(OnlineMixin):
 
     def draw_footer(self):
         m = self.match
-        if m.phase == "over" and m.mode == "solo":
+        if m.phase == "over" and m.mode == "practice":
+            self.draw_banner(m.banner, "", m.hint)
+        elif m.phase == "over" and m.mode == "solo":
             self.draw_banner(m.banner, "", m.hint)
             if m.run.done == "clear":
                 got = m.run.stars()

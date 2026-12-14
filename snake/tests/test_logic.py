@@ -123,3 +123,37 @@ def test_the_board_leaves_room_to_move():
     heads = [s["body"][0] for s in st["snakes"].values()]
     for x, y in heads:                    # every snake starts well clear of the walls
         assert 6 <= x < st["size"] - 6 and 6 <= y < st["size"] - 6
+
+
+def test_practice_board_wraps_round_the_edges():
+    state = logic.new_game(1, random.Random(1), wrap=True)
+    s = state["snakes"]["1"]
+    s["body"] = [[29, 10], [28, 10], [27, 10]]
+    s["dir"] = s["next"] = [1, 0]
+    state["food"] = [[5, 5]]
+    assert logic.step(state) == [] and s["body"][0] == [0, 10]
+    s["body"] = [[4, 0], [4, 1], [4, 2]]
+    s["dir"] = s["next"] = [0, -1]
+    assert logic.step(state) == [] and s["body"][0] == [4, 29]
+
+
+def test_walls_close_in_a_ring_at_a_time_after_a_minute():
+    state = logic.new_game(2, random.Random(2))
+    assert logic.close_in(state, logic.CLOSE_AFTER - 0.1) == [] and logic.walls(state) == set()
+    logic.close_in(state, logic.CLOSE_AFTER)
+    assert state["rings"] == 1 and (0, 0) in logic.walls(state) and (1, 1) not in logic.walls(state)
+    logic.close_in(state, logic.CLOSE_AFTER + logic.CLOSE_EVERY)
+    assert state["rings"] == 2 and (1, 1) in logic.walls(state)
+    logic.close_in(state, 10_000)
+    assert state["rings"] == logic.MAX_RINGS                 # a small middle always stays open
+    assert len(logic.walls(state)) == logic.SIZE ** 2 - (logic.SIZE - 2 * logic.MAX_RINGS) ** 2
+
+
+def test_a_closing_ring_crushes_a_head_on_it_and_moves_food_off_it():
+    state = logic.new_game(2, random.Random(3))
+    state["snakes"]["1"]["body"] = [[0, 10], [1, 10], [2, 10]]
+    state["food"] = [[29, 29]]
+    dead = logic.close_in(state, logic.CLOSE_AFTER)
+    assert dead == ["1"] and not state["snakes"]["1"]["alive"] and state["snakes"]["2"]["alive"]
+    assert state["food"] and all((x, y) not in logic.walls(state) for x, y in state["food"])
+    assert logic.close_in(state, logic.CLOSE_AFTER) == []    # the same ring is not placed twice

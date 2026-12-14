@@ -157,3 +157,8 @@ mode = next((a for a in args if a.startswith("--")), "--web")
 build = {"--web": build_web, "--exe": build_exe, "--shortcut": make_shortcut}[mode]
 for game in [a for a in args if not a.startswith("--")] or GAMES:
     build(game)
+if mode == "--web":                 # the bare address sends people to the games page on the portfolio
+    (HERE / "dist").mkdir(exist_ok=True)
+    (HERE / "dist" / "index.html").write_text(
+        '<!doctype html><meta http-equiv="refresh" content="0; url=https://niruddeshjatra.space/games">'
+        '<a href="https://niruddeshjatra.space/games">niruddeshjatra.space/games</a>', encoding="utf-8")

@@ -90,6 +90,14 @@ def test_android_app_opens_the_game_on_the_site_full_screen():
     assert app["themeColor"] == app["backgroundColor"] == build.GAMES["tic-tac-toe"]["page"]
     assert app["signingKey"] == {"path": str(build.APK_KEY), "alias": build.APK_KEY_ALIAS}
     assert app["enableNotifications"] is False
+
+
+def test_android_app_declares_the_site_settings_activity_the_launcher_needs():
+    # androidbrowserhelper 2.8 turns ManageDataLauncherActivity on or off at every launch, and
+    # Bubblewrap only declares that activity when this is on; off, the app crashed on start.
+    app = build.apk_manifest("tic-tac-toe")
+    assert app["enableSiteSettingsShortcut"] is True
+    assert build.APK_VERSION[1] >= 2          # a new build, so phones take it as an update
     assert app["splashScreenFadeOutDuration"] == 300            # left out, Bubblewrap writes a broken build.gradle
     ids = {build.apk_manifest(g)["packageId"] for g in build.GAMES}
     assert len(ids) == len(build.GAMES)                             # one app per game

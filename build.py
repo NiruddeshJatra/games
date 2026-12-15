@@ -213,7 +213,7 @@ def add_install_files(name):
 SITE = "niruddeshjatra.space"
 APK_KEY = Path.home() / ".android-keys" / "niruddeshjatra-games.keystore"   # never in the repo
 APK_KEY_ALIAS = "games"
-APK_VERSION = ("1.0.0", 1)          # the app shell only; the game itself updates on the site
+APK_VERSION = ("1.0.1", 2)          # the app shell only; the game itself updates on the site
 
 
 def apk_manifest(name):
@@ -229,7 +229,7 @@ def apk_manifest(name):
         "navigationDividerColor": game["page"], "navigationDividerColorDark": game["page"],
         "backgroundColor": game["page"],
         "iconUrl": page + "icon-512.png", "webManifestUrl": page + "manifest.webmanifest",
-        "enableNotifications": False, "enableSiteSettingsShortcut": False,
+        "enableNotifications": False, "enableSiteSettingsShortcut": True,   # see test_build
         "fallbackType": "customtabs", "minSdkVersion": 24, "splashScreenFadeOutDuration": 300,
         "appVersion": APK_VERSION[0], "appVersionName": APK_VERSION[0], "appVersionCode": APK_VERSION[1],
         "signingKey": {"path": str(APK_KEY), "alias": APK_KEY_ALIAS},

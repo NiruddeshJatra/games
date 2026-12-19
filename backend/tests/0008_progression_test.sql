@@ -59,7 +59,7 @@ create function pg_temp.zz_match_xp(p_match uuid, p_user text) returns integer l
     from match_seats s where s.match_id = p_match and s.player_id = pg_temp.zz_id(p_user) $$;
 
 do $$
-declare mid uuid; mid2 uuid; v jsonb; g player_goals%rowtype; c integer;
+declare mid uuid; mid2 uuid; v jsonb; g player_goals%rowtype; c integer; v_err text; v_ch uuid;
 begin
   insert into zz_tokens values
     ('zz_test_a', games_signup('zz_test_a', 'zz-pass-123')->>'token'),
@@ -183,7 +183,74 @@ begin
     and games_h2h('dots', pg_temp.zz_id('zz_test_b'), pg_temp.zz_id('zz_test_a')) = '{"you": 2, "them": 2, "draws": 0}'
     and games_h2h('dots', pg_temp.zz_id('zz_test_a'), pg_temp.zz_id('zz_test_e')) = '{"you": 0, "them": 0, "draws": 0}');
 
-  -- (later sections add their checks here)
+  -- ── Looks, stickers, revenge and the view ──
+  begin
+    perform games_set_look(pg_temp.zz_token('zz_test_f'), 'gold');
+    v_err := 'allowed';
+  exception when others then
+    v_err := sqlerrm;
+  end;
+  perform games_set_look(pg_temp.zz_token('zz_test_c'), 'rose');
+  perform pg_temp.zz_check('a look above your rank is refused; an earned one is kept',
+    v_err = 'that look opens at gold ink'
+    and (select look = 'rose' from players where id = pg_temp.zz_id('zz_test_c')));
+
+  mid := pg_temp.zz_pair('zz_test_c', 'zz_test_d');
+  v := games_react(pg_temp.zz_token('zz_test_c'), mid, 'gg');
+  begin
+    perform games_react(pg_temp.zz_token('zz_test_c'), mid, 'nice');
+    v_err := 'allowed';
+  exception when others then
+    v_err := sqlerrm;
+  end;
+  perform pg_temp.zz_check('a sticker shows in the view; a second within 3 s is refused',
+    (select p2->>'sticker' = 'gg' and (p2->>'sticker_ms')::int < 3000 and p2->>'look' = 'rose' and p2->>'rank' = 'chalk'
+       from jsonb_array_elements(v->'players') p2 where p2->>'username' = 'zz_test_c')
+    and v_err = 'easy on the stickers');
+  begin
+    perform games_react(pg_temp.zz_token('zz_test_d'), mid, 'boo');
+    v_err := 'allowed';
+  exception when others then
+    v_err := sqlerrm;
+  end;
+  perform pg_temp.zz_check('an unknown sticker is refused', v_err = 'no such sticker');
+
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_c'), 'normal');
+  v := games_view(mid, pg_temp.zz_id('zz_test_d'));
+  insert into zz_out(k, v) values ('view after', (v->'h2h')::text);
+  perform pg_temp.zz_check('the finished view carries the record and the XP',
+    v->'h2h'->>'them' = '1'
+    and (select (p2->>'xp_gain')::int >= 10 from jsonb_array_elements(v->'players') p2 where p2->>'username' = 'zz_test_d'));
+
+  v := games_revenge(pg_temp.zz_token('zz_test_d'), mid);
+  perform pg_temp.zz_check('revenge again gives the same room',
+    games_revenge(pg_temp.zz_token('zz_test_d'), mid)->>'id' = v->>'id' and v->>'status' = 'waiting');
+  begin
+    perform games_revenge(pg_temp.zz_token('zz_test_c'), mid);
+    v_err := 'allowed';
+  exception when others then
+    v_err := sqlerrm;
+  end;
+  perform pg_temp.zz_check('the winner cannot ask for revenge', v_err like 'revenge is for%');
+  v_ch := (games_lobby(pg_temp.zz_token('zz_test_c'), 'tictactoe')->'challenges'->0->>'id')::uuid;
+  perform pg_temp.zz_check('the winner''s lobby lists the challenge',
+    (games_lobby(pg_temp.zz_token('zz_test_c'), 'tictactoe')->'challenges'->0->>'from') = 'zz_test_d');
+  v := games_answer_challenge(pg_temp.zz_token('zz_test_c'), v_ch, true);
+  perform pg_temp.zz_check('saying yes starts the match', v->>'status' = 'playing');
+  begin
+    perform games_answer_challenge(pg_temp.zz_token('zz_test_c'), v_ch, true);
+    v_err := 'allowed';
+  exception when others then
+    v_err := sqlerrm;
+  end;
+  perform pg_temp.zz_check('a challenge answered once is gone', v_err = 'that challenge is gone');
+
+  perform pg_temp.zz_check('only client functions are open to the app',
+    has_function_privilege('anon', 'public.games_lobby(text,text)', 'execute')
+    and has_function_privilege('anon', 'public.games_react(text,uuid,text)', 'execute')
+    and not has_function_privilege('anon', 'public.games_progress(uuid)', 'execute')
+    and not has_function_privilege('anon', 'public.games_give_xp(uuid,smallint,uuid,integer)', 'execute'));
+
 end $$;
 
 do $$

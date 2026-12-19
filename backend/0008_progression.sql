@@ -466,5 +466,196 @@ begin
                           and ((period = 'day' and starts = games_period_start('day'))
                                or (period = 'week' and starts = games_period_start('week')))), '[]'::jsonb),
     'crown', games_crown_info(p_game),
-    'challenges', '[]'::jsonb);
+    'challenges', coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'from', p2.username, 'game', c.game,
+                                                                'mode', r.mode, 'code', r.code) order by c.created_at)
+                              from challenges c join matches r on r.id = c.room
+                              join players p2 on p2.id = c.from_player
+                             where c.to_player = v_me and c.game = p_game and c.answer is null
+                               and c.created_at > now() - interval '10 minutes' and r.status = 'waiting'), '[]'::jsonb));
 end $$;
+
+-- ── Looks, stickers and revenge ─────────────────────────────────────────────
+
+create function public.games_set_look(p_token text, p_look text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_me uuid := games_player(p_token);
+  v_xp integer;
+begin
+  if games_look_min(p_look) is null then
+    raise exception 'no such look' using errcode = 'P0001', hint = 'look';
+  end if;
+  select xp into v_xp from players where id = v_me;
+  if v_xp < games_look_min(p_look) then
+    raise exception 'that look opens at %', games_rank(games_look_min(p_look)) using errcode = 'P0001', hint = 'look';
+  end if;
+  update players set look = p_look where id = v_me;
+  return jsonb_build_object('look', p_look);
+end $$;
+
+-- A sticker floats over the sender's name on every screen for a moment.
+create function public.games_react(p_token text, p_match uuid, p_sticker text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_me uuid := games_player(p_token);
+  m matches%rowtype; s match_seats%rowtype;
+begin
+  if p_sticker is null or p_sticker not in ('gg', 'nice', 'oops', '!!', 'wow', 'fire') then
+    raise exception 'no such sticker' using errcode = 'P0001', hint = 'match';
+  end if;
+  select * into m from matches where id = p_match for update;
+  select * into s from match_seats where match_id = p_match and player_id = v_me;
+  if m.id is null or s.seat is null then
+    raise exception 'not your match' using errcode = 'P0001', hint = 'match';
+  end if;
+  if not (m.status = 'playing' or (m.status = 'over' and m.updated_at > now() - interval '30 seconds')) then
+    raise exception 'this game is over' using errcode = 'P0001', hint = 'match';
+  end if;
+  if s.sticker_at > now() - interval '3 seconds' then
+    raise exception 'easy on the stickers' using errcode = 'P0001', hint = 'match';
+  end if;
+  update match_seats set sticker = p_sticker, sticker_at = now() where match_id = p_match and seat = s.seat;
+  update matches set version = version + 1 where id = p_match;
+  return games_view(p_match, v_me);
+end $$;
+
+-- A challenge: the loser of a 2-player match asks the winner back to a room.
+create table public.challenges (
+  id           uuid primary key default gen_random_uuid(),
+  game         text not null,
+  room         uuid not null references public.matches (id) on delete cascade,
+  from_player  uuid not null references public.players (id) on delete cascade,
+  to_player    uuid not null references public.players (id) on delete cascade,
+  created_at   timestamptz not null default now(),
+  answer       text check (answer in ('yes', 'no'))
+);
+create index challenges_to on public.challenges (to_player, created_at);
+alter table public.challenges enable row level security;
+revoke all on public.challenges from anon, authenticated;
+
+create function public.games_revenge(p_token text, p_match uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_me uuid := games_player(p_token);
+  m matches%rowtype; s match_seats%rowtype; o match_seats%rowtype; v_room jsonb; v_old uuid;
+begin
+  select * into m from matches where id = p_match;
+  select * into s from match_seats where match_id = p_match and player_id = v_me;
+  if m.id is null or s.seat is null then
+    raise exception 'not your match' using errcode = 'P0001', hint = 'match';
+  end if;
+  select * into o from match_seats where match_id = p_match and seat <> s.seat;
+  if m.status <> 'over' or m.seats <> 2 or m.winner is distinct from o.seat or o.bot or o.player_id is null then
+    raise exception 'revenge is for a 2-player game you lost to a person' using errcode = 'P0001', hint = 'match';
+  end if;
+  select c.room into v_old from challenges c join matches r on r.id = c.room
+   where c.from_player = v_me and c.to_player = o.player_id and c.game = m.game and c.answer is null
+     and c.created_at > now() - interval '10 minutes' and r.status = 'waiting'
+   order by c.created_at desc limit 1;
+  if v_old is not null then
+    return games_view(v_old, v_me);
+  end if;
+  v_room := games_create_room(p_token, m.game, 2, coalesce(m.mode, 'classic'));
+  insert into challenges (game, room, from_player, to_player)
+  values (m.game, (v_room->>'id')::uuid, v_me, o.player_id);
+  return v_room;
+end $$;
+
+create function public.games_answer_challenge(p_token text, p_challenge uuid, p_yes boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_me uuid := games_player(p_token);
+  c challenges%rowtype; r matches%rowtype;
+begin
+  select * into c from challenges where id = p_challenge and to_player = v_me for update;
+  select * into r from matches where id = c.room;
+  if c.id is null or c.answer is not null or c.created_at <= now() - interval '10 minutes'
+     or r.status is distinct from 'waiting' then
+    raise exception 'that challenge is gone' using errcode = 'P0001', hint = 'match';
+  end if;
+  update challenges set answer = case when p_yes then 'yes' else 'no' end where id = c.id;
+  if not p_yes then
+    return '{}'::jsonb;
+  end if;
+  return games_join_room(p_token, c.game, r.code);
+end $$;
+
+-- ── The match view: ranks, looks, stickers, XP, the crown and the record ─────
+
+create or replace function public.games_view(p_match uuid, p_player uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  m       matches%rowtype;
+  v_seat  smallint;
+begin
+  select * into m from matches where id = p_match;
+  if m.id is null then
+    raise exception 'match not found' using errcode = 'P0001', hint = 'match';
+  end if;
+  select seat into v_seat from match_seats where match_id = p_match and player_id = p_player;
+  if v_seat is null then
+    raise exception 'not your match' using errcode = 'P0001', hint = 'match';
+  end if;
+  return jsonb_build_object(
+    'id', m.id, 'game', m.game, 'kind', m.kind, 'code', m.code, 'seats', m.seats,
+    'status', m.status, 'you', v_seat, 'turn', m.turn, 'state', m.state - 'secret', 'version', m.version,
+    'winner', m.winner, 'end_reason', m.end_reason,
+    'ms_left', case when m.turn_deadline is null then null
+                    else greatest(0, floor(extract(epoch from (m.turn_deadline - now())) * 1000))::bigint end,
+    'waited_ms', floor(extract(epoch from (now() - m.created_at)) * 1000)::bigint,
+    'host', games_host(p_match) = p_player,
+    'players', (select jsonb_agg(jsonb_build_object(
+                   'seat', s.seat, 'username', p.username,
+                   'rating', case when s.bot then null else coalesce(g.rating, 1000) end,
+                   'bot', s.bot, 'out', s.out, 'delta', s.delta, 'rematch', s.rematch,
+                   'mark', m.state->'marks'->>s.seat::text,
+                   'rank', case when s.bot then null else games_rank(p.xp) end,
+                   'look', case when s.bot or games_look_min(p.look) > p.xp then 'classic' else p.look end,
+                   'sticker', s.sticker,
+                   'sticker_ms', case when s.sticker_at is null then null
+                                      else floor(extract(epoch from (now() - s.sticker_at)) * 1000)::bigint end,
+                   'xp_gain', s.xp_gain, 'rank_up', s.rank_up, 'goals_done', s.goals_done) order by s.seat)
+                  from match_seats s
+                  left join players p on p.id = s.player_id
+                  left join game_stats g on g.player_id = s.player_id and g.game = m.game
+                 where s.match_id = m.id),
+    'rating', coalesce((select rating from game_stats where player_id = p_player and game = m.game), 1000),
+    'next_match', m.next_match,
+    'crown', m.crown,
+    'h2h', case when m.seats = 2 then
+             (select games_h2h(m.game, p_player, o.player_id) from match_seats o
+               where o.match_id = m.id and o.seat <> v_seat and not o.bot and o.player_id is not null) end);
+end $$;
+
+-- Only the client functions stay callable; every helper is private.
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p
+            where p.pronamespace = 'public'::regnamespace and p.proname like 'games\_%'
+  loop
+    execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
+  end loop;
+end $$;
+grant execute on function
+  public.games_signup(text, text),
+  public.games_login(text, text),
+  public.games_logout(text),
+  public.games_profile(text),
+  public.games_me(text),
+  public.games_leaderboard(text, integer),
+  public.games_quick_match(text, text, integer, text),
+  public.games_create_room(text, text, integer, text),
+  public.games_join_room(text, text, text),
+  public.games_start_now(text, uuid),
+  public.games_poll(text, uuid),
+  public.games_move(text, uuid, jsonb),
+  public.games_leave(text, uuid),
+  public.games_rematch(text, uuid),
+  public.games_snake_end(text, uuid, integer),
+  public.games_lobby(text, text),
+  public.games_set_look(text, text),
+  public.games_react(text, uuid, text),
+  public.games_revenge(text, uuid),
+  public.games_answer_challenge(text, uuid, boolean)
+to anon, authenticated;

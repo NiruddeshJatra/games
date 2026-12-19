@@ -5,7 +5,9 @@ niruddeshjatra games. It lives in the **ArcZero** Supabase project
 (`ntcwsxuzstbplroxswsr`), next to ArcZero's own `scores` table.
 
 Run the `.sql` files in order in the Supabase SQL editor (0001-0005 applied
-to the live project on 2026-12-13, 0006 on 2026-12-14).
+to the live project on 2026-12-13, 0006 on 2026-12-14; 0007 not yet).
+`tests/0007_ttt_modes_test.sql` checks 0007: run it right after 0007 in one
+transaction; it ends in an error carrying the results, so nothing is kept.
 
 How it works:
 
@@ -30,6 +32,15 @@ How it works:
 - Guess the Number (0006): the secret is kept in `matches.state` and
   `games_view` leaves it out. Guesses narrow the range for everyone; a hit
   wins the round and a new secret is picked; first to 3 rounds wins.
+- Tic Tac Toe (0007) is a series: first to 3 round wins, at most 7 rounds
+  (most wins then takes it; a tie is a draw). A match has a mode
+  (`matches.mode`): classic, misere, gravity, vanishing, ultimate (2 players
+  only) or mixed (each round a different mode, in a shuffled order).
+  `games_quick_match` and `games_create_room` take it as `p_mode`, and quick
+  matches only pair players who chose the same mode. Rounds start 4 s after
+  the last one ends; `state.prev` holds the round just finished. The move
+  clock is 10 s (15 s in ultimate) plus 2 s the client hides for lag. Running
+  out of time skips your turn; three skips in a row and you are out.
 - Snake (0006) is real time, so the server does not run it. The host (the
   first person still in, by join time; `games_view` says `host: true`)
   runs the board on their device and sends it to the others over Supabase

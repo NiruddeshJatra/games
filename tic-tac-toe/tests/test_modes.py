@@ -18,7 +18,8 @@ def test_every_mode_has_a_how_to_card():
 
 def test_mode_boards_grow_with_the_table():
     assert modes.rules("classic", 2)["n"] == 3
-    assert modes.rules("misere", 3) == school._rules(4, 3, misere=True)
+    assert modes.rules("misere", 2) == school._rules(3, 3, misere=True)
+    assert modes.rules("misere", 3) == school._rules(4, 2, misere=True)      # two touching is a line
     assert modes.rules("gravity", 2)["n"] == 5 and modes.rules("gravity", 4)["n"] == 7
     assert modes.rules("gravity", 3)["k"] == 4
     v = modes.rules("vanishing", 2)

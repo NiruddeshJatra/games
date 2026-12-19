@@ -26,6 +26,7 @@ POLL_TIMEOUT = 4          # a stuck poll or move is dropped; asking twice is har
                           # move is refused and the board is fetched again)
 PATIENCE = 20             # seconds of quick-match searching before offering the computer
 START_EARLY = 30          # seconds before a quick match may start with computers in the empty seats
+CARD_CLOSES = 5           # a how-to card left open on your move closes with this many seconds left
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
@@ -428,6 +429,8 @@ class OnlineMixin:
                 return
         if m.phase in ("live", "play"):
             m.phase = "play" if self.my_turn() else "live"
+            if self.card and m.phase == "play" and m.deadline is not None and self.clock_left() <= CARD_CLOSES:
+                self.close_card()          # the card must not cost the turn
             if v and v["turn"]:
                 m.turn = v["state"]["marks"][str(v["turn"])]
         elif m.phase == "roundover" and not self.ink.busy() and self.now >= m.next_at:
@@ -450,7 +453,9 @@ class OnlineMixin:
         self.sync_board(prev["board"], prev.get("won"))
         line, winner = prev.get("line"), prev.get("winner") or 0
         if line:
-            self.strike(line, st["marks"].get(str(winner)), 3 if prev.get("mode") == "ultimate" else prev["n"])
+            ult = prev.get("mode") == "ultimate"
+            maker = (prev.get("won") if ult else prev["board"])[line[0]]    # in misere, the loser
+            self.strike(line, maker, 3 if ult else prev["n"])
         if not winner:
             m.banner = f"round {prev['round']} is a draw"
             self.sounds.play("draw")
@@ -540,9 +545,11 @@ class OnlineMixin:
     def finish_online(self):
         m = self.match
         m.finished = True
-        line = m.view["state"].get("line")
+        st = m.view["state"]
+        line = st.get("line")
         if line:
-            self.strike(line, m.view["state"]["marks"].get(str(m.view["winner"])), 3 if m.is_ultimate else None)
+            maker = (st.get("won") if m.is_ultimate else st["board"])[line[0]]
+            self.strike(line, maker, 3 if m.is_ultimate else None)
             m.phase = "ending"
         else:
             self.online_over()

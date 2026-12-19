@@ -21,6 +21,26 @@
 -- players out of the round), last.
 
 alter table public.matches add column if not exists mode text;
+alter table public.matches drop constraint if exists matches_mode_check;
+alter table public.matches add constraint matches_mode_check check (
+  mode is null or (game = 'tictactoe'
+                   and mode in ('mixed', 'classic', 'misere', 'gravity', 'vanishing', 'ultimate')
+                   and (mode <> 'ultimate' or seats = 2)));
+
+-- Matches open while this runs were made before modes: they become classic
+-- series, and a match in play keeps its board as round 1.
+update public.matches set mode = 'classic'
+ where game = 'tictactoe' and mode is null and status in ('waiting', 'playing');
+update public.matches m set state = m.state || jsonb_build_object(
+    'mode', 'classic', 'rmode', 'classic', 'schedule', '["classic"]'::jsonb, 'round', 1, 'need', 3,
+    'maxr', 7, 'starter', 1, 'miss', '{}'::jsonb, 'prev', null, 'k', 3, 'gravity', false,
+    'misere', false, 'vanish', 0, 'cap', 0, 'won', null, 'forced', null, 'order', '{}'::jsonb,
+    'outlines', '[]'::jsonb,
+    'moves', length(replace(m.state->>'board', '.', '')),
+    'wins', (select jsonb_object_agg(s.seat::text, 0) from public.match_seats s where s.match_id = m.id),
+    'inround', (select coalesce(jsonb_agg(s.seat order by s.seat), '[]'::jsonb)
+                  from public.match_seats s where s.match_id = m.id and s.out is null))
+ where m.game = 'tictactoe' and m.status = 'playing' and not (m.state ? 'rmode');
 
 -- ── Rules ───────────────────────────────────────────────────────────────────
 

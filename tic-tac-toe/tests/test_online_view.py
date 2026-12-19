@@ -197,12 +197,18 @@ def test_skipped_turns_are_named(app):
 
 
 def test_the_clock_hides_the_grace_and_waits_while_a_round_is_drawn(app):
-    app.start_online(view(seats=2, you=1, ms_left=12000))
-    assert app.clock_left() == 10
+    app.start_online(view(seats=2, you=1, ms_left=8000))
+    assert app.clock_left() == 6                                # 8 s to the server's deadline, 2 of them grace
+    app.now += 3
+    assert app.clock_left() == 3
     app.start_online(view(seats=2, you=1, ms_left=16000))      # the 4 s pause before a round
     assert app.clock_left() == 10
-    app.start_online(view(seats=2, you=1, n=9, rmode="ultimate", won=".........", ms_left=17000))
-    assert app.clock_left() == 15
+    app.now += 3.5
+    assert app.clock_left() == 10                               # still waiting at full
+    app.now += 2
+    assert app.clock_left() == 9
+    app.start_online(view(seats=2, you=1, n=9, rmode="ultimate", won=".........", ms_left=10000))
+    assert app.clock_left() == 8
 
 
 def test_misere_line_puts_a_player_out_of_the_round(app):
@@ -220,6 +226,29 @@ def test_a_mixed_match_opens_with_its_card(app):
     assert app.card == "mixed"
     app.close_card()
     assert app.card_mode() == "gravity"
+
+
+def test_a_card_left_open_closes_before_the_turn_runs_out(app):
+    app.data["options"].pop("seen_classic", None)
+    app.start_online(view(seats=2, you=1, turn=1, ms_left=12000))
+    assert app.card == "classic"
+    frames(app, until=lambda: app.match.phase == "play")
+    assert app.card == "classic"                                # time to read it
+    app.match.deadline = app.now + 6.5                          # 4.5 s left on the clock
+    frames(app, 1)
+    assert app.card is None and app.data["options"]["seen_classic"]
+
+
+def test_a_misere_line_is_drawn_in_its_maker_s_colour(app, monkeypatch):
+    app.start_online(view(seats=3, you=1, rmode="misere", misere=True, k=2))
+    frames(app, until=lambda: app.match.phase in ("play", "live"))
+    struck = []
+    monkeypatch.setattr(app, "strike", lambda line, mark, n=None, color=None: struck.append(mark))
+    prev = {"round": 1, "mode": "misere", "n": 4, "board": "TT..............", "won": None, "line": [0, 1],
+            "winner": 1}
+    app.apply_view(view(seats=3, you=1, version=2, round=2, prev=prev, rmode="misere", misere=True, k=2))
+    frames(app, until=lambda: app.match.phase == "roundover")
+    assert struck == ["T"]
 
 
 def test_series_score_in_the_result(app):

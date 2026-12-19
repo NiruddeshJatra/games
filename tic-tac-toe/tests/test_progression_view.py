@@ -138,3 +138,63 @@ def test_sticker_sends_and_floats(app, monkeypatch):
     v["players"][0].update(sticker="fire", sticker_ms=2500)
     app.apply_view(v)
     assert app.sticker_rows() == []
+
+
+# ---------------------------------------------------------------- the end screen and the profile
+
+def finished(app, winner, you=2, bots=(), me=None, **top):
+    app.account = {"username": "me", "token": "t"}
+    app.start_online(view(seats=2, you=you, bots=bots))
+    v = view(seats=2, you=you, status="over", winner=winner, reason="normal", version=2, bots=bots)
+    next(p for p in v["players"] if p["seat"] == you).update(me or {})
+    v.update(top)
+    app.apply_view(v)
+    app.online_over()
+    return v
+
+
+def test_end_screen_xp_and_rank_up(app):
+    finished(app, 2, me={"xp_gain": 80, "rank_up": "chalk",
+                         "goals_done": [{"key": "win", "period": "day", "target": 2}]})
+    assert "+80 xp" in app.match.hint
+    assert app.match.cheers == ["you reached chalk!", "goal done: win 2 matches +50"]
+    app.draw()
+
+
+def test_crown_banner(app):
+    finished(app, 2, crown="taken")
+    assert "you took the crown" in app.match.cheers
+    finished(app, 1, crown="defended")
+    assert "p1 kept the crown" in app.match.cheers
+
+
+def test_revenge_button_only_after_a_loss_to_a_person(app, monkeypatch):
+    calls = calls_to(monkeypatch)
+    finished(app, 2)
+    assert "revenge" not in [b.label for b in app.over_buttons]
+    finished(app, 1, bots=(1,))
+    assert "revenge" not in [b.label for b in app.over_buttons]
+    finished(app, 1)
+    button = next(b for b in app.over_buttons if b.label == "revenge")
+    app.draw()
+    app.press(button)
+    assert [kw for name, kw in calls if name == "games_revenge"] == [{"p_token": "t", "p_match": "m1"}]
+    app.request[1](answered(view(seats=2, you=1, status="waiting") | {"id": "r1", "kind": "room", "code": "WXYZ"}))
+    assert app.scene == "waiting" and app.watch == "r1"
+
+
+def test_profile_looks(app, monkeypatch):
+    calls = calls_to(monkeypatch)
+    app.account = {"username": "me", "token": "t"}
+    app.go("profile")
+    app.got_profile({"username": "me", "joined": "2026-12-01", "xp": 1000, "rank": "pencil", "look": "classic",
+                     "games": {}})
+    assert app.look_states() == [("classic", True, ""), ("rose", True, ""), ("sky", True, ""),
+                                 ("mint", False, "opens at ink"), ("gold", False, "opens at gold ink")]
+    app.draw()
+    app.press(next(b for b in app.buttons if b.label == "mint"))
+    assert not any(name == "games_set_look" for name, _ in calls) and "ink" in app.message
+    app.press(next(b for b in app.buttons if b.label == "sky"))
+    assert [kw for name, kw in calls if name == "games_set_look"] == [{"p_token": "t", "p_look": "sky"}]
+    app.request[1](answered({"look": "sky"}))
+    assert app.profile["look"] == "sky" and next(b for b in app.buttons if b.label == "sky").on

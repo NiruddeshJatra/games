@@ -5,9 +5,11 @@ niruddeshjatra games. It lives in the **ArcZero** Supabase project
 (`ntcwsxuzstbplroxswsr`), next to ArcZero's own `scores` table.
 
 Run the `.sql` files in order in the Supabase SQL editor (0001-0005 applied
-to the live project on 2026-12-13, 0006 on 2026-12-14; 0007 not yet).
-`tests/0007_ttt_modes_test.sql` checks 0007: run it right after 0007 in one
-transaction; it ends in an error carrying the results, so nothing is kept.
+to the live project on 2026-12-13, 0006 on 2026-12-14, 0007 on 2026-12-19;
+0008 not yet). `tests/0007_ttt_modes_test.sql` checks 0007 and
+`tests/0008_progression_test.sql` checks 0008: run each right after its
+migration in one transaction; it ends in an error carrying the results, so
+nothing is kept.
 
 How it works:
 
@@ -48,6 +50,18 @@ How it works:
   turns there. The host reports the winner with `games_snake_end`. The
   server still knocks out a player not seen for 15 s, and the next person
   becomes host.
+- Progression (0008), for every online game: a finished match with at least
+  two people pays XP (win 30, draw 15, loss 10; leaving pays nothing) and
+  rank comes from total XP (`games_rank`). Three daily goals and one weekly
+  goal, the same for everyone, are picked from pools by the date
+  (`games_goal_keys`) and pay 50 / 200 XP once. Looks open with ranks. One
+  crown per game moves only on 2-player quick matches between two people and
+  lapses 7 days after its holder last won. `rivalries` keeps each pair's
+  record per game; `games_view` shows it as `h2h`. A loser of a 2-player
+  match can send `games_revenge`, which opens a room and a challenge the
+  winner sees in `games_lobby` for 10 minutes. Stickers (`games_react`) show
+  over the sender's name for a moment, one per 3 s. `games_finish` calls
+  `games_progress`; names and goal wording live in `engine/progress.py`.
 - Functions that change a match lock its `matches` row before its seats
   (0004), so two calls on one match never deadlock.
 - `matches_v1` holds the games played before 0003 (two seats only); nothing
@@ -57,4 +71,5 @@ Client API: `games_signup`, `games_login`, `games_logout`, `games_me`,
 `games_profile`, `games_leaderboard`, `games_quick_match` (with seats),
 `games_create_room` (with seats), `games_join_room`, `games_start_now`,
 `games_poll`, `games_move`, `games_leave`, `games_rematch`,
-`games_snake_end`.
+`games_snake_end`, `games_lobby`, `games_set_look`, `games_react`,
+`games_revenge`, `games_answer_challenge`.

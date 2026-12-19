@@ -51,8 +51,8 @@ def grid_lines(n):
     return verticals + horizontals
 
 
-def mark_strokes(mark, center, rng, scale=1.0):
-    """A mark drawn in chalk: X, O, a triangle (T) or a square (S)."""
+def mark_strokes(mark, center, rng, scale=1.0, color=None):
+    """A mark drawn in chalk: X, O, a triangle (T) or a square (S), in its seat colour or `color`."""
     cx, cy = center
     s = 44 * scale
     width = max(5, round(11 * scale))
@@ -61,18 +61,18 @@ def mark_strokes(mark, center, rng, scale=1.0):
         return rng.uniform(-5, 5) * scale
 
     if mark == "X":
-        return [chalk.line((cx - s + j(), cy - s + j()), (cx + s + j(), cy + s + j()), width, CHALK, rng),
-                chalk.line((cx + s + j(), cy - s + j()), (cx - s + j(), cy + s + j()), width, CHALK, rng)]
+        return [chalk.line((cx - s + j(), cy - s + j()), (cx + s + j(), cy + s + j()), width, color or CHALK, rng),
+                chalk.line((cx + s + j(), cy - s + j()), (cx - s + j(), cy + s + j()), width, color or CHALK, rng)]
     if mark == "T":
         top, left, right = (cx + j(), cy - s + j()), (cx - s + j(), cy + s * 0.8 + j()), (cx + s + j(), cy + s * 0.8 + j())
-        return [chalk.line(a, b, width, PINK, rng) for a, b in ((top, right), (right, left), (left, top))]
+        return [chalk.line(a, b, width, color or PINK, rng) for a, b in ((top, right), (right, left), (left, top))]
     if mark == "S":
         k = s * 0.85
         corners = [(cx - k + j(), cy - k + j()), (cx + k + j(), cy - k + j()),
                    (cx + k + j(), cy + k + j()), (cx - k + j(), cy + k + j())]
-        return [chalk.line(corners[i], corners[(i + 1) % 4], width, BLUE, rng) for i in range(4)]
+        return [chalk.line(corners[i], corners[(i + 1) % 4], width, color or BLUE, rng) for i in range(4)]
     return [chalk.arc(center, rng.uniform(44, 48) * scale, rng.uniform(42, 46) * scale, rng.uniform(-2.4, -1.2),
-                      math.tau * 1.08, max(5, round(10 * scale)), YELLOW, rng)]
+                      math.tau * 1.08, max(5, round(10 * scale)), color or YELLOW, rng)]
 
 
 def tally_stroke(side, k, color, rng):

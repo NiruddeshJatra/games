@@ -58,6 +58,7 @@ class Match:
         self.n = 9 if mode == "ultimate" else self.rules["n"] if self.rules else logic.SIZES[players]
         self.won, self.forced = [""] * 9, None    # ultimate: each small board's state, and where you were sent
         self.scale = 3 / self.n                   # marks shrink on the bigger boards
+        self.colors = dict(COLOR)                 # mark -> colour; online, a player's look can change theirs
         self.marks = logic.MARKS[:players]
         self.board = [""] * (self.n * self.n)
         self.starter = self.turn = "X"
@@ -346,14 +347,14 @@ class App(OnlineMixin):
         m.board[i], m.moves, m.note = m.turn, m.moves + 1, ""
         if gone is not None:
             self.wipe_cell(gone)
-        strokes = mark_strokes(m.turn, cell_center(i, m.n), self.rng, m.scale)
+        strokes = mark_strokes(m.turn, cell_center(i, m.n), self.rng, m.scale, m.colors[m.turn])
         for k, stroke in enumerate(strokes):
             self.ink.add(stroke, self.now + k * 0.15, 0.26 if m.turn == "O" else 0.13)
         if m.mode == "ultimate":
             b = ultimate.sub(i)
             m.forced = ultimate.play(m.board, m.won, i, m.turn)
             if m.won[b] in ("X", "O"):             # a big mark over the small board it claims
-                for k, stroke in enumerate(mark_strokes(m.turn, cell_center(b, 3), self.rng, 0.95)):
+                for k, stroke in enumerate(mark_strokes(m.turn, cell_center(b, 3), self.rng, 0.95, m.colors[m.turn])):
                     self.ink.add(stroke, self.now + 0.3 + k * 0.15, 0.26 if m.turn == "O" else 0.13)
         self.sounds.play("chalk")
         m.phase = "anim"
@@ -435,7 +436,7 @@ class App(OnlineMixin):
             self.shake = 0.25
             k = m.score[who] - 1
             if k < 15 and m.players == 2:
-                self.ink.add(tally_stroke("L" if who == "X" else "R", k, COLOR[who], self.rng), self.now + 0.2, 0.09)
+                self.ink.add(tally_stroke("L" if who == "X" else "R", k, m.colors[who], self.rng), self.now + 0.2, 0.09)
         if m.mode == "school":
             self.school_round_over()
         if m.mode == "cpu":
@@ -606,6 +607,8 @@ class App(OnlineMixin):
             self.show_card(self.card_mode())
         elif math.dist(pos, (300, 50)) < 28:
             self.paused, self.focus = True, 0
+        elif m.mode == "online" and m.phase in ("play", "live", "anim") and self.sticker_key(pos):
+            self.send_sticker(self.sticker_key(pos))
         elif m.phase == "play":
             i = self.target(cell_at(pos, m.n))
             if i is not None:
@@ -781,7 +784,7 @@ class App(OnlineMixin):
             for b in boards:
                 x, y = cell_center(b, 3)
                 glow = pg.Surface((size - 10, size - 10), pg.SRCALPHA)
-                glow.fill((*COLOR[m.turn], 26))
+                glow.fill((*m.colors[m.turn], 26))
                 c.blit(glow, (x - size // 2 + 5, y - size // 2 + 5))
         c.blit(self.layer, (0, 0))
         self.draw_fading(m.rules, m.order)
@@ -846,14 +849,14 @@ class App(OnlineMixin):
             return
         # header: names, whose turn it is, round and draws
         for mark, anchor in (("X", "topleft"), ("O", "topright")):
-            label = chalk.text(m.name(mark), 38, COLOR[mark], "title")
+            label = chalk.text(m.name(mark), 38, m.colors[mark], "title")
             rect = label.get_rect(**{anchor: (42 if mark == "X" else 558, 28)})
             c.blit(label, rect)
             if m.turn == mark and m.phase in ("play", "cpu", "anim", "intro"):
-                pg.draw.line(c, COLOR[mark], (rect.left + 2, rect.bottom + 2), (rect.right - 2, rect.bottom + 1), 3)
+                pg.draw.line(c, m.colors[mark], (rect.left + 2, rect.bottom + 2), (rect.right - 2, rect.bottom + 1), 3)
             extra = m.score[mark] - 15
             if extra > 0:
-                self.blit_text(f"+{extra}", 22, (228 if mark == "X" else 372, 114), COLOR[mark])
+                self.blit_text(f"+{extra}", 22, (228 if mark == "X" else 372, 114), m.colors[mark])
         c.blit(self.pause_icon, (276, 26))
         if m.mode == "school":
             level = school.LEVELS[m.level]
@@ -866,23 +869,30 @@ class App(OnlineMixin):
 
     def draw_chips(self, chips, turn):
         """One name per player along the top (3-4 players): mark, name, a line under it."""
-        c = self.canvas
+        c, m = self.canvas, self.match
         width = W // len(chips)
         for k, (mark, name, sub, out) in enumerate(chips):
             cx = width * k + width // 2
-            glyph = self.glyph[mark]
+            glyph = self.glyph_for(mark, m.colors[mark])
             glyph.set_alpha(90 if out else 255)
             c.blit(glyph, glyph.get_rect(center=(cx, 96)))
             size = 30
-            label = chalk.text(name, size, DIM if out else COLOR[mark], "title")
+            label = chalk.text(name, size, DIM if out else m.colors[mark], "title")
             while label.get_width() > width - 16 and size > 16:
                 size -= 2
-                label = chalk.text(name, size, DIM if out else COLOR[mark], "title")
+                label = chalk.text(name, size, DIM if out else m.colors[mark], "title")
             rect = label.get_rect(center=(cx, 132))
             c.blit(label, rect)
             if turn == mark:
-                pg.draw.line(c, COLOR[mark], (rect.left + 2, rect.bottom + 1), (rect.right - 2, rect.bottom), 3)
+                pg.draw.line(c, m.colors[mark], (rect.left + 2, rect.bottom + 1), (rect.right - 2, rect.bottom), 3)
             self.blit_text(sub, 20, (cx, 160), DIM)
+
+    def glyph_for(self, mark, color):
+        """The small mark beside a name, in that player's colour."""
+        key = (mark, color)
+        if key not in self.glyph:
+            self.glyph[key] = chalk.drawn(mark_strokes(mark, (20, 20), random.Random(8), 0.36, color), (40, 40))
+        return self.glyph[key]
 
     def draw_cursor(self):
         c, m = self.canvas, self.match
@@ -891,9 +901,9 @@ class App(OnlineMixin):
             cell = self.cursor if self.keyboard else self.hover_cell
             cell = self.target(cell) if cell is not None and cell < len(m.board) else None
             if cell is not None:
-                key = (m.turn, m.n)
+                key = (m.turn, m.n, m.colors[m.turn])
                 if key not in self.ghost:
-                    self.ghost[key] = chalk.drawn(mark_strokes(m.turn, (cs // 2, cs // 2), random.Random(5), m.scale),
+                    self.ghost[key] = chalk.drawn(mark_strokes(m.turn, (cs // 2, cs // 2), random.Random(5), m.scale, m.colors[m.turn]),
                                                   (cs, cs))
                     self.ghost[key].set_alpha(55)
                 x, y = cell_center(cell, m.n)
@@ -911,20 +921,20 @@ class App(OnlineMixin):
         # the line under the board
         if m.phase == "over":
             who = m.result[0]
-            color = DIM if who == "draw" else PINK if (m.vs_computer and who != "X") else COLOR[who]
+            color = DIM if who == "draw" else PINK if (m.vs_computer and who != "X") else m.colors[who]
             self.blit_text(m.banner, 54, (300, 676), color, "title")
             self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 722),
                            YELLOW if m.hint else DIM)
         elif m.phase == "cpu":
             who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
-            self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 686), COLOR[m.turn] if m.players > 2 else YELLOW)
+            self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 686), m.colors[m.turn] if m.players > 2 else YELLOW)
             if m.note:
                 self.blit_text(m.note, 22, (300, 720), PINK)
         elif m.phase in ("play", "anim", "intro") and m.human_turn():
             words = "your move" if m.vs_computer else f"{m.name(m.turn)}, your move"
             if m.clock_left and m.phase == "play":
                 words += f"  {math.ceil(m.clock_left)}"
-            self.blit_text(words, 30, (300, 686), PINK if 0 < m.clock_left <= 3 else COLOR[m.turn])
+            self.blit_text(words, 30, (300, 686), PINK if 0 < m.clock_left <= 3 else m.colors[m.turn])
             if m.note:
                 self.blit_text(m.note, 22, (300, 720), PINK)
             elif m.mode == "ultimate":

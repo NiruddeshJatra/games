@@ -95,14 +95,14 @@ def test_gravity_drops_your_mark_to_the_bottom(app):
     assert app.match.board[22] == "X" and app.match.board[2] == ""
 
 
-def test_running_out_of_time_plays_a_move_for_you(app):
+def test_running_out_of_time_skips_your_turn(app):
     app.start("school", 6)
     m = app.match
     run_until(app, "play")
     assert m.clock_left == pytest.approx(4, abs=0.1)
     for _ in range(4 * 30 + 5):
         app.update(1 / 30)
-    assert m.board.count("X") == 1
+    assert m.board.count("X") == 0 and m.turn == "O"
 
 
 @pytest.mark.parametrize("k", range(len(school.LEVELS)))

@@ -19,8 +19,8 @@ def board_of(r, cells=None):
     return board
 
 
-def test_ten_levels_each_with_a_name_a_teacher_and_rules():
-    assert len(school.LEVELS) == 10
+def test_twelve_levels_each_with_a_name_a_teacher_and_rules():
+    assert len(school.LEVELS) == 12
     for level in school.LEVELS:
         assert level["name"] and level["teacher"] in ("easy", "medium", "hard") and level["about"]
         r = level["rules"]
@@ -111,11 +111,12 @@ def test_every_level_can_be_cleared_by_a_strong_student():
     for level in school.LEVELS:
         r, rng, wins = level["rules"], random.Random(7), 0
         for game in range(6):
-            board = school.empty(r)
+            board, order, moves = school.empty(r), {}, 0
             mark = "X" if game % 2 == 0 else "O"
-            while school.result(board, r) is None:
+            while school.result(board, r, moves) is None:
                 who = "hard" if mark == "X" else level["teacher"]
-                board[school.teacher_move(board, r, mark, who, rng, level.get("slip"))] = mark
-                mark = logic.other(mark)
-            wins += school.result(board, r)[0] == "X"
+                i = school.teacher_move(board, r, mark, who, rng, level.get("slip"), order, moves)
+                school.place(board, r, order, i, mark)
+                mark, moves = logic.other(mark), moves + 1
+            wins += school.result(board, r, moves)[0] == "X"
         assert wins >= 2, level["name"]

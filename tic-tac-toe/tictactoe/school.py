@@ -1,9 +1,11 @@
-"""Chalk School: ten teachers, each adding one twist to the rules, and how they play.
+"""Chalk School: twelve teachers, each adding one twist to the rules, and how they play.
 
 No pygame in here, so the rules and the teachers can be tested on their own.
 A level's rules: an n x n board, k in a row to win, squares chalked out of play
 ("blocked"), misere (making the line loses), gravity (marks fall down their
-column) and a clock (seconds per move; 0 means none).
+column), vanish (each player keeps that many marks: a new one wipes their oldest;
+`cap` moves without a line make the round a draw) and a clock (seconds per move;
+0 means the usual clock, see modes.clock).
 """
 from functools import lru_cache
 import random
@@ -14,8 +16,11 @@ BLOCK = "#"                     # a square chalked out of play
 WIN = 100_000                   # a won position, far beyond anything the board scores
 
 
-def _rules(n, k, blocked=(), misere=False, gravity=False, clock=0):
-    return {"n": n, "k": k, "blocked": tuple(blocked), "misere": misere, "gravity": gravity, "clock": clock}
+def _rules(n, k, blocked=(), misere=False, gravity=False, clock=0, vanish=0, cap=0):
+    rules = {"n": n, "k": k, "blocked": tuple(blocked), "misere": misere, "gravity": gravity, "clock": clock}
+    if vanish:
+        rules.update(vanish=vanish, cap=cap)
+    return rules
 
 
 LEVELS = [
@@ -39,6 +44,10 @@ LEVELS = [
      "rules": _rules(4, 3, misere=True)},
     {"name": "final exam", "teacher": "hard", "about": "holes, four in a row, 3 seconds a move",
      "rules": _rules(5, 4, blocked=(0, 4, 12, 20, 24), clock=3)},
+    {"name": "fading chalk", "teacher": "medium", "about": "you keep 3 marks: a 4th wipes your oldest",
+     "rules": _rules(3, 3, vanish=3, cap=20)},
+    {"name": "fading, bigger", "teacher": "hard", "about": "4x4, 3 marks each, three in a row",
+     "rules": _rules(4, 3, vanish=3, cap=20)},
 ]
 
 
@@ -78,14 +87,45 @@ def legal(board, rules):
     return [i for i, cell in enumerate(board) if not cell]
 
 
-def result(board, rules):
+def place(board, rules, order, i, mark):
+    """Put mark on square i. With vanish, `order` (mark -> its squares, oldest first)
+    keeps count and a mark past the limit wipes the oldest. Returns the wiped square."""
+    board[i] = mark
+    if not rules.get("vanish"):
+        return None
+    mine = order.setdefault(mark, [])
+    mine.append(i)
+    if len(mine) > rules["vanish"]:
+        gone = mine.pop(0)
+        board[gone] = ""
+        return gone
+    return None
+
+
+def unplace(board, order, i, mark, gone):
+    """Undo place()."""
+    board[i] = ""
+    if mark in order and order[mark] and order[mark][-1] == i:
+        order[mark].pop()
+        if gone is not None:
+            board[gone] = mark
+            order[mark].insert(0, gone)
+
+
+def oldest(order, rules, mark):
+    """With vanish: the square mark's next move will wipe, or None."""
+    mine = order.get(mark) or []
+    return mine[0] if rules.get("vanish") and len(mine) == rules["vanish"] else None
+
+
+def result(board, rules, moves=0):
     """(winner, line), ("draw", None) or None while the game goes on. In misere the
     line belongs to the loser, so the other player wins."""
     for line in lines(rules):
         mark = board[line[0]]
         if mark and all(board[i] == mark for i in line):
             return (logic.other(mark) if rules["misere"] else mark), line
-    if not legal(board, rules):
+    if not legal(board, rules) or (rules.get("cap") and moves >= rules["cap"]):
         return "draw", None
     return None
 
@@ -110,8 +150,8 @@ def _score(board, rules, me):
     return -total if rules["misere"] else total
 
 
-def _search(board, rules, turn, me, depth, alpha, beta):
-    done = result(board, rules)
+def _search(board, rules, turn, me, depth, alpha, beta, order=None, moves=0):
+    done = result(board, rules, moves)
     if done:
         if done[0] == "draw":
             return 0
@@ -120,9 +160,9 @@ def _search(board, rules, turn, me, depth, alpha, beta):
         return _score(board, rules, me)
     best = -WIN * 2 if turn == me else WIN * 2
     for i in legal(board, rules):
-        board[i] = turn
-        value = _search(board, rules, logic.other(turn), me, depth - 1, alpha, beta)
-        board[i] = ""
+        gone = place(board, rules, order, i, turn)
+        value = _search(board, rules, logic.other(turn), me, depth - 1, alpha, beta, order, moves + 1)
+        unplace(board, order, i, turn, gone)
         if turn == me:
             best, alpha = max(best, value), max(alpha, value)
         else:
@@ -135,32 +175,36 @@ def _search(board, rules, turn, me, depth, alpha, beta):
 def _depth(rules, teacher):
     if teacher == "medium":
         return 2
+    if rules.get("vanish"):
+        return 4 if rules["n"] == 3 else 3
     if rules["n"] == 3:
         return 9
     return 4 if rules["gravity"] else 3
 
 
-def teacher_move(board, rules, me, teacher, rng=random, slip=None):
+def teacher_move(board, rules, me, teacher, rng=random, slip=None, order=None, moves=0):
     """The teacher's move for `me`. Easy plays mostly at random; medium never misses a
     win or a block, but `slip` of the time (35% unless the level says) plays any move that
     doesn't lose at once; hard looks further ahead and never slips."""
     board = list(board)
-    moves = legal(board, rules)
+    order = {k: list(v) for k, v in (order or {}).items()}
+    played, moves = moves, legal(board, rules)
     wins = []
     for i in moves:
-        board[i] = me
+        gone = place(board, rules, order, i, me)
         if (result(board, rules) or ("",))[0] == me:
             wins.append(i)
-        board[i] = ""
+        unplace(board, order, i, me, gone)
     if teacher == "easy":
         return rng.choice(wins) if wins and rng.random() < 0.6 else rng.choice(moves)
     if wins:
         return rng.choice(wins)
     depth, scored = _depth(rules, teacher), []
     for i in moves:
-        board[i] = me
-        scored.append((_search(board, rules, logic.other(me), me, depth - 1, -WIN * 2, WIN * 2), i))
-        board[i] = ""
+        gone = place(board, rules, order, i, me)
+        scored.append((_search(board, rules, logic.other(me), me, depth - 1, -WIN * 2, WIN * 2,
+                               order, played + 1), i))
+        unplace(board, order, i, me, gone)
     top = max(value for value, _ in scored)
     if teacher == "medium" and rng.random() < (0.35 if slip is None else slip):
         safe = [i for value, i in scored if value > -WIN]           # anything that doesn't lose at once

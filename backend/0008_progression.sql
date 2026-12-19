@@ -73,6 +73,109 @@ begin
     continue when s.out is not null;                    -- quitting never pays
     perform games_give_xp(p_match, s.seat, s.player_id,
                           case when s.seat = m.winner then 30 when m.winner = 0 then 15 else 10 end);
+    if not exists (select 1 from matches o join match_seats os on os.match_id = o.id
+                    where os.player_id = s.player_id and o.game = m.game and o.status = 'over'
+                      and o.id <> m.id and o.updated_at >= games_period_from('week')) then
+      perform games_goal_bump(p_match, s.seat, s.player_id, 'games');
+    end if;
+    perform games_goal_bump(p_match, s.seat, s.player_id, 'play');
+    if m.kind = 'room' then
+      perform games_goal_bump(p_match, s.seat, s.player_id, 'friend');
+    end if;
+    if s.seat = m.winner then
+      perform games_goal_bump(p_match, s.seat, s.player_id, 'win');
+      perform games_goal_bump(p_match, s.seat, s.player_id, 'win_' || m.game);
+      if m.seats > 2 then
+        perform games_goal_bump(p_match, s.seat, s.player_id, 'win_multi');
+      end if;
+    end if;
+  end loop;
+end $$;
+
+-- ── Goals ───────────────────────────────────────────────────────────────────
+-- 3 daily goals (UTC day) and 1 weekly goal (UTC week from Monday), the same for
+-- everyone: the date picks them from the pools. A player's rows are made the
+-- first time they are needed.
+
+create table public.player_goals (
+  player_id  uuid not null references public.players (id) on delete cascade,
+  period     text not null check (period in ('day', 'week')),
+  starts     date not null,
+  key        text not null,
+  target     integer not null,
+  progress   integer not null default 0,
+  done       boolean not null default false,
+  primary key (player_id, period, starts, key)
+);
+alter table public.player_goals enable row level security;
+revoke all on public.player_goals from anon, authenticated;
+
+create function public.games_period_start(p_period text) returns date
+language sql stable set search_path = public as $$
+  select case when p_period = 'week' then date_trunc('week', now() at time zone 'utc')::date
+              else (now() at time zone 'utc')::date end
+$$;
+
+-- The same moment as a timestamptz, for comparing with match times.
+create function public.games_period_from(p_period text) returns timestamptz
+language sql stable set search_path = public as $$
+  select games_period_start(p_period)::timestamp at time zone 'utc'
+$$;
+
+create function public.games_goal_keys(p_period text, p_starts date) returns jsonb
+language sql immutable set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('key', key, 'target', target) order by pick), '[]'::jsonb)
+    from (select key, target, md5(p_starts::text || key) as pick
+            from (values ('day', 'play', 3), ('day', 'win', 2), ('day', 'win_tictactoe', 1),
+                         ('day', 'win_dots', 1), ('day', 'win_guess', 1), ('day', 'win_snake', 1),
+                         ('day', 'friend', 1), ('day', 'win_multi', 1), ('day', 'rounds', 3),
+                         ('day', 'round_misere', 1), ('day', 'round_gravity', 1), ('day', 'round_ultimate', 1),
+                         ('week', 'win', 10), ('week', 'play', 15), ('week', 'games', 3), ('week', 'crown', 1))
+                   pool(period, key, target)
+           where period = p_period
+           order by md5(p_starts::text || key)
+           limit case when p_period = 'day' then 3 else 1 end) t
+$$;
+
+create function public.games_goals_ensure(p_player uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_period text; g jsonb;
+begin
+  foreach v_period in array array['day', 'week'] loop
+    for g in select * from jsonb_array_elements(games_goal_keys(v_period, games_period_start(v_period))) loop
+      insert into player_goals (player_id, period, starts, key, target)
+      values (p_player, v_period, games_period_start(v_period), g->>'key', (g->>'target')::integer)
+      on conflict do nothing;
+    end loop;
+  end loop;
+end $$;
+
+-- Move a player's current goals with this key; a goal reaching its target pays once.
+create function public.games_goal_bump(p_match uuid, p_seat smallint, p_player uuid, p_key text,
+                                       p_by integer default 1) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  g player_goals%rowtype;
+begin
+  if p_player is null then
+    return;
+  end if;
+  perform games_goals_ensure(p_player);
+  for g in select * from player_goals
+            where player_id = p_player and key = p_key and not done
+              and ((period = 'day' and starts = games_period_start('day'))
+                   or (period = 'week' and starts = games_period_start('week')))
+            for update loop
+    update player_goals set progress = least(g.target, g.progress + p_by), done = g.progress + p_by >= g.target
+     where player_id = p_player and period = g.period and starts = g.starts and key = g.key;
+    if g.progress + p_by >= g.target then
+      perform games_give_xp(p_match, p_seat, p_player, case when g.period = 'day' then 50 else 200 end);
+      update match_seats
+         set goals_done = coalesce(goals_done, '[]'::jsonb)
+                          || jsonb_build_array(jsonb_build_object('key', g.key, 'period', g.period, 'target', g.target))
+       where match_id = p_match and seat = p_seat;
+    end if;
   end loop;
 end $$;
 
@@ -171,4 +274,82 @@ begin
         from game_stats s join players p on p.id = s.player_id
        where s.game = p_game and s.played > 0
        order by 1 limit v_limit) t), '[]'::jsonb);
+end $$;
+
+create or replace function public.games_ttt_end_round(p_match uuid, p_winner smallint, p_at timestamptz) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  m matches%rowtype; st jsonb; v_wins jsonb; v_top integer; v_ties integer; v_best smallint;
+  v_round integer; v_sched jsonb; v_starter smallint; v_in integer[]; v_start timestamptz;
+  v_who uuid;
+begin
+  select * into m from matches where id = p_match for update;
+  if m.status <> 'playing' then return; end if;
+  -- round goals: a person winning a round of a match with at least two people
+  select player_id into v_who from match_seats where match_id = p_match and seat = p_winner and not bot;
+  if p_winner > 0 and v_who is not null and games_people(p_match) >= 2 then
+    perform games_goal_bump(p_match, p_winner, v_who, 'rounds');
+    if m.state->>'rmode' in ('misere', 'gravity', 'ultimate') then
+      perform games_goal_bump(p_match, p_winner, v_who, 'round_' || (m.state->>'rmode'));
+    end if;
+  end if;
+  st := m.state;
+  v_wins := st->'wins';
+  if p_winner > 0 then
+    v_wins := v_wins || jsonb_build_object(p_winner::text, (v_wins->>p_winner::text)::integer + 1);
+  end if;
+  v_round := (st->>'round')::integer;
+  st := st || jsonb_build_object('wins', v_wins, 'prev', jsonb_build_object(
+          'round', v_round, 'mode', st->'rmode', 'n', st->'n', 'board', st->'board', 'won', st->'won',
+          'line', case when p_winner > 0 then st->'line' end, 'winner', p_winner));
+  update matches set state = st where id = p_match;
+  if p_winner > 0 and (v_wins->>p_winner::text)::integer >= (st->>'need')::integer then
+    perform games_finish(p_match, p_winner, 'normal');
+    return;
+  end if;
+  if v_round >= (st->>'maxr')::integer then
+    with w as (select s.seat, (v_wins->>s.seat::text)::integer as n
+                 from match_seats s where s.match_id = p_match and s.out is null)
+    select max(n), count(*) filter (where n = (select max(n) from w)), min(seat) filter (where n = (select max(n) from w))
+      into v_top, v_ties, v_best from w;
+    perform games_finish(p_match, case when v_ties = 1 then v_best else 0::smallint end, 'normal');
+    return;
+  end if;
+  v_starter := games_next_seat(p_match, (st->>'starter')::smallint);
+  v_in := array(select seat from match_seats where match_id = p_match and out is null order by seat);
+  v_sched := st->'schedule';
+  st := st || jsonb_build_object('round', v_round + 1, 'starter', v_starter, 'line', null)
+            || games_ttt_round(v_sched->>(v_round % jsonb_array_length(v_sched)), m.seats, v_in);
+  v_start := p_at + interval '4 seconds';
+  update matches set state = st, turn = v_starter, turn_started = v_start,
+                     turn_deadline = v_start + make_interval(secs => games_clock(m.game, st)),
+                     version = version + 1, updated_at = now()
+   where id = p_match;
+end $$;
+
+-- ── The lobby: your rank, goals, the crown and challenges to you ───────────
+
+create function public.games_lobby(p_token text, p_game text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_me uuid := games_player(p_token);
+  p players%rowtype;
+begin
+  select * into p from players where id = v_me;
+  perform games_goals_ensure(v_me);
+  return jsonb_build_object(
+    'xp', p.xp, 'rank', games_rank(p.xp), 'look', p.look,
+    'next_rank', case when p.xp < 6000 then games_rank(case when p.xp < 300 then 300 when p.xp < 1000 then 1000
+                                                             when p.xp < 2500 then 2500 else 6000 end) end,
+    'next_at', case when p.xp < 300 then 300 when p.xp < 1000 then 1000 when p.xp < 2500 then 2500
+                    when p.xp < 6000 then 6000 end,
+    'goals', coalesce((select jsonb_agg(jsonb_build_object('key', key, 'period', period, 'target', target,
+                                                           'progress', progress, 'done', done)
+                                        order by period, md5(starts::text || key))
+                         from player_goals
+                        where player_id = v_me
+                          and ((period = 'day' and starts = games_period_start('day'))
+                               or (period = 'week' and starts = games_period_start('week')))), '[]'::jsonb),
+    'crown', null,
+    'challenges', '[]'::jsonb);
 end $$;

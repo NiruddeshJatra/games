@@ -73,6 +73,37 @@ def test_not_now_drops_the_banner(app, monkeypatch):
     assert not any(b.label in ("play p1", "not now") for b in app.buttons)
 
 
+
+def refused(error):
+    call = net.Call()
+    call.done, call.ok, call.error = True, False, error
+    return call
+
+
+def test_failed_answer_keeps_the_banner_unless_gone(app, monkeypatch):
+    calls_to(monkeypatch)
+    signed_in_lobby(app)
+    challenge = {"id": "c1", "from": "p1", "game": "tictactoe", "mode": "classic", "code": "ABCD"}
+    app.got_lobby(answered(lobby_info(challenges=[challenge])))
+    app.press(next(b for b in app.buttons if b.label == "play p1"))
+    app.request[1](refused("no connection"))
+    assert any(b.label == "play p1" for b in app.buttons) and app.message == "no connection"
+    app.press(next(b for b in app.buttons if b.label == "play p1"))
+    app.request[1](refused("that challenge is gone"))
+    assert not any(b.label == "play p1" for b in app.buttons)
+
+
+def test_signing_out_forgets_the_lobby(app, monkeypatch):
+    calls_to(monkeypatch)
+    signed_in_lobby(app)
+    app.got_lobby(answered(lobby_info()))
+    app.sign_out()
+    assert app.lobby_info is None
+    app.got_lobby(answered(lobby_info()))
+    app.signed_out()
+    assert app.lobby_info is None
+
+
 # ---------------------------------------------------------------- the match
 
 def two_player(app, seats=None, **extra):

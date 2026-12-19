@@ -245,6 +245,21 @@ begin
   end;
   perform pg_temp.zz_check('a challenge answered once is gone', v_err = 'that challenge is gone');
 
+  mid := pg_temp.zz_pair('zz_test_a', 'zz_test_b');
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_b'), 'normal');
+  v := games_revenge(pg_temp.zz_token('zz_test_a'), mid);
+  v_ch := (games_lobby(pg_temp.zz_token('zz_test_b'), 'tictactoe')->'challenges'->0->>'id')::uuid;
+  perform games_answer_challenge(pg_temp.zz_token('zz_test_b'), v_ch, false);
+  perform pg_temp.zz_check('not now closes the challenger''s room',
+    (select status = 'cancelled' from matches where id = (v->>'id')::uuid));
+
+  insert into player_goals (player_id, period, starts, key, target)
+  values (pg_temp.zz_id('zz_test_f'), 'day', games_period_start('day') - 30, 'play', 3);
+  perform games_lobby(pg_temp.zz_token('zz_test_f'), 'tictactoe');
+  perform pg_temp.zz_check('goal rows from old weeks are pruned',
+    not exists (select 1 from player_goals where player_id = pg_temp.zz_id('zz_test_f')
+                 and starts < games_period_start('week') - 7));
+
   perform pg_temp.zz_check('only client functions are open to the app',
     has_function_privilege('anon', 'public.games_lobby(text,text)', 'execute')
     and has_function_privilege('anon', 'public.games_react(text,uuid,text)', 'execute')

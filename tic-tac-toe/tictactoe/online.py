@@ -65,7 +65,7 @@ class OnlineMixin:
         return self.account["token"] if self.account else ""
 
     def signed_out(self, why="please sign in again"):
-        self.account = None
+        self.account, self.lobby_info = None, None
         net.save_account(None)
         self.watch, self.match = None, None
         self.go("account")
@@ -246,7 +246,7 @@ class OnlineMixin:
 
     def sign_out(self):
         net.rpc("games_logout", p_token=self.token())     # no need to wait for the answer
-        self.account = None
+        self.account, self.lobby_info = None, None
         net.save_account(None)
         self.go("menu")
 
@@ -273,9 +273,10 @@ class OnlineMixin:
                       p_token=self.token(), p_challenge=ch["id"], p_yes=yes)
 
     def answered_challenge(self, call, ch, yes):
-        info = self.lobby_info or {}
-        info["challenges"] = [c for c in info.get("challenges") or [] if c["id"] != ch["id"]]
-        self.refresh_lobby_buttons()
+        if call.ok or call.error == "that challenge is gone":     # otherwise keep it to try again
+            info = self.lobby_info or {}
+            info["challenges"] = [c for c in info.get("challenges") or [] if c["id"] != ch["id"]]
+            self.refresh_lobby_buttons()
         if not call.ok:
             self.message = call.error
         elif yes:

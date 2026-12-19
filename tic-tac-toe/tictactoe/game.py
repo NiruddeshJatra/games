@@ -70,6 +70,13 @@ class Match:
         self.banner, self.hint = "", ""
         self.level_done, self.clock_left = False, 0.0     # school: someone has won two rounds; move clock
         self.order, self.moves, self.note = {}, 0, ""      # vanishing: each mark's squares, oldest first
+        self.rmode = None                         # online: this round's mode, as the server says
+        self.view = None                          # online: the latest match view from the server
+        self.note_until = math.inf                # online: when a passing note (a skipped turn) goes away
+
+    @property
+    def is_ultimate(self):
+        return self.mode == "ultimate" or self.rmode == "ultimate"
 
     def how_to(self):
         """The how-to card for the rules being played."""
@@ -285,18 +292,26 @@ class App(OnlineMixin):
 
     # ---------------------------------------------------------- a match
 
+    def grid_strokes(self):
+        """The board's lines as (start, end, width, color)."""
+        m = self.match
+        if m.is_ultimate:                          # thin lines inside the small boards, the big board's bold
+            thin = [line for k, line in enumerate(grid_lines(9)) if (k % 8 + 1) % 3]
+            return [(a, b, 3, DIM) for a, b in thin] + [(a, b, 8, CHALK) for a, b in grid_lines(3)]
+        return [(a, b, 7 if m.n == 3 else 6, CHALK) for a, b in grid_lines(m.n)]
+
     def begin_round(self, fast=False):
         m = self.match
+        if m.mode == "online" and m.view:
+            self.online_round_rules(m.view["state"])
         m.board = school.empty(m.rules) if m.rules else [""] * (m.n * m.n)
         m.won, m.forced = [""] * 9, None
         m.order, m.moves, m.note = {}, 0, ""
         m.turn, m.result, m.phase = m.starter, None, "intro"
         speed, delay = (0.12, 0.1) if fast else (0.2, 0.25)
         speed *= 3 / min(m.n, 5)
-        lines = [(a, b, 7 if m.n == 3 else 6, CHALK) for a, b in grid_lines(m.n)]
-        if m.mode == "ultimate":                   # thin lines inside the small boards, the big board's bold
-            thin = [line for k, line in enumerate(grid_lines(9)) if (k % 8 + 1) % 3]
-            lines = [(a, b, 3, DIM) for a, b in thin] + [(a, b, 8, CHALK) for a, b in grid_lines(3)]
+        lines = self.grid_strokes()
+        if m.is_ultimate:
             speed = 0.05 if fast else 0.08
         for k, (a, b, width, color) in enumerate(lines):
             jitter = [(x + self.rng.uniform(-4, 4), y + self.rng.uniform(-4, 4)) for x, y in (a, b)]
@@ -309,6 +324,8 @@ class App(OnlineMixin):
                 self.ink.add(chalk.line((x + d - half // 2, y + half), (x + d + half // 2, y - half), 4, DIM,
                                         self.rng), self.now + delay + (len(lines) + k) * speed * 0.8, speed / 2)
         self.sounds.play("chalk")
+        if m.mode == "online" and m.view:
+            self.show_card(self.online_card_mode(first=True), first_time=True)
 
     def next_turn(self):
         m = self.match
@@ -394,12 +411,13 @@ class App(OnlineMixin):
             m.turn = m.next_mark(m.turn)
             self.next_turn()
 
-    def strike(self, line, mark, n=None):
+    def strike(self, line, mark, n=None, color=None):
         """The line through a winning row: pink, or white when pink (the triangle) won."""
         n = n or self.match.n
         (x1, y1), (x2, y2) = cell_center(line[0], n), cell_center(line[-1], n)
         ex, ey = (x2 - x1) * 0.25, (y2 - y1) * 0.25
-        self.ink.add(chalk.line((x1 - ex, y1 - ey), (x2 + ex, y2 + ey), 9, CHALK if mark == "T" else PINK,
+        color = color or (CHALK if mark == "T" else PINK)
+        self.ink.add(chalk.line((x1 - ex, y1 - ey), (x2 + ex, y2 + ey), 9, color,
                                 self.rng, wobble=2.5), self.now + 0.05, 0.28)
         self.sounds.play("chalk")
 
@@ -481,7 +499,7 @@ class App(OnlineMixin):
             if pb < 1:
                 self.eraser_at = (front, band.centery)
                 self.dust.emit((front, band.centery + 20), 0.9)
-        if p >= 1:
+        if p >= 1 and not (m.mode == "online" and m.view is None):   # online: wait for the new match
             self.begin_round(fast=True)
 
     def press(self, button):
@@ -652,7 +670,7 @@ class App(OnlineMixin):
             return None
         if m.rules:
             return school.drop(m.board, m.rules, i)
-        if m.mode == "ultimate":
+        if m.is_ultimate:
             return i if i in ultimate.legal(m.board, m.won, m.forced) else None
         return None if m.board[i] else i
 
@@ -757,7 +775,7 @@ class App(OnlineMixin):
             self.draw_online_header()
         else:
             self.draw_header()
-        if m.mode == "ultimate" and m.phase in ("play", "cpu"):   # the small boards you may play in
+        if m.is_ultimate and m.phase in ("play", "cpu"):   # the small boards you may play in
             boards = {ultimate.sub(i) for i in ultimate.legal(m.board, m.won, m.forced)}
             size = cell_size(3)
             for b in boards:

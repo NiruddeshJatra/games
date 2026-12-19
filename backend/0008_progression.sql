@@ -71,13 +71,15 @@ begin
   perform games_rivalry(p_match);
   perform games_crown(p_match);
   for s in select seat, player_id, out from match_seats
-            where match_id = p_match and not bot and player_id is not null order by seat loop
+            where match_id = p_match and not bot and player_id is not null order by player_id loop
+    -- player order, not seat order: two finishes sharing players lock their rows in the same order
     continue when s.out is not null;                    -- quitting never pays
     perform games_give_xp(p_match, s.seat, s.player_id,
                           case when s.seat = m.winner then 30 when m.winner = 0 then 15 else 10 end);
     if not exists (select 1 from matches o join match_seats os on os.match_id = o.id
                     where os.player_id = s.player_id and o.game = m.game and o.status = 'over'
-                      and o.id <> m.id and o.updated_at >= games_period_from('week')) then
+                      and o.id <> m.id and o.updated_at >= games_period_from('week')
+                      and games_people(o.id) >= 2) then
       perform games_goal_bump(p_match, s.seat, s.player_id, 'games');
     end if;
     perform games_goal_bump(p_match, s.seat, s.player_id, 'play');
@@ -144,6 +146,7 @@ language plpgsql security definer set search_path = public as $$
 declare
   v_period text; g jsonb;
 begin
+  delete from player_goals where player_id = p_player and starts < games_period_start('week') - 7;
   foreach v_period in array array['day', 'week'] loop
     for g in select * from jsonb_array_elements(games_goal_keys(v_period, games_period_start(v_period))) loop
       insert into player_goals (player_id, period, starts, key, target)
@@ -545,6 +548,7 @@ begin
   if m.id is null or s.seat is null then
     raise exception 'not your match' using errcode = 'P0001', hint = 'match';
   end if;
+  perform 1 from players where id = v_me for update;       -- two taps at once make one room
   select * into o from match_seats where match_id = p_match and seat <> s.seat;
   if m.status <> 'over' or m.seats <> 2 or m.winner is distinct from o.seat or o.bot or o.player_id is null then
     raise exception 'revenge is for a 2-player game you lost to a person' using errcode = 'P0001', hint = 'match';
@@ -576,9 +580,15 @@ begin
   end if;
   update challenges set answer = case when p_yes then 'yes' else 'no' end where id = c.id;
   if not p_yes then
+    update matches set status = 'cancelled', version = version + 1, updated_at = now()
+     where id = c.room and status = 'waiting';          -- the challenger's waiting room closes
     return '{}'::jsonb;
   end if;
-  return games_join_room(p_token, c.game, r.code);
+  begin
+    return games_join_room(p_token, c.game, r.code);
+  exception when sqlstate 'P0001' then                  -- the room closed or filled meanwhile
+    raise exception 'that challenge is gone' using errcode = 'P0001', hint = 'match';
+  end;
 end $$;
 
 -- ── The match view: ranks, looks, stickers, XP, the crown and the record ─────

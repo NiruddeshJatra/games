@@ -68,6 +68,8 @@ begin
   if games_people(p_match) < 2 then
     return;
   end if;
+  perform games_rivalry(p_match);
+  perform games_crown(p_match);
   for s in select seat, player_id, out from match_seats
             where match_id = p_match and not bot and player_id is not null order by seat loop
     continue when s.out is not null;                    -- quitting never pays
@@ -178,6 +180,119 @@ begin
     end if;
   end loop;
 end $$;
+
+-- ── The crown and head-to-head ──────────────────────────────────────────────
+-- One crown per game. Only 2-player quick matches between two people move it:
+-- invite rooms never do, so friends cannot pass it back and forth. A crown
+-- lapses 7 days after its holder last won.
+
+create table public.crowns (
+  game      text primary key check (game in ('tictactoe', 'snake', 'dots', 'guess')),
+  holder    uuid references public.players (id) on delete set null,
+  since     timestamptz,
+  defences  integer not null default 0,
+  last_win  timestamptz
+);
+alter table public.crowns enable row level security;
+revoke all on public.crowns from anon, authenticated;
+
+-- One row per pair of players per game, the lower id first.
+create table public.rivalries (
+  game    text not null,
+  a       uuid not null references public.players (id) on delete cascade,
+  b       uuid not null references public.players (id) on delete cascade,
+  a_wins  integer not null default 0,
+  b_wins  integer not null default 0,
+  draws   integer not null default 0,
+  primary key (game, a, b),
+  check (a < b)
+);
+alter table public.rivalries enable row level security;
+revoke all on public.rivalries from anon, authenticated;
+
+create function public.games_crown(p_match uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  m matches%rowtype; c crowns%rowtype; v_win uuid; v_lose uuid;
+begin
+  select * into m from matches where id = p_match;
+  if m.kind <> 'quick' or m.seats <> 2 or coalesce(m.winner, 0) = 0 or games_people(p_match) <> 2 then
+    return;
+  end if;
+  select player_id into v_win from match_seats where match_id = p_match and seat = m.winner;
+  select player_id into v_lose from match_seats where match_id = p_match and seat <> m.winner;
+  insert into crowns (game) values (m.game) on conflict do nothing;
+  select * into c from crowns where game = m.game for update;
+  if c.holder = v_win and c.last_win > now() - interval '7 days' then
+    update crowns set defences = defences + 1, last_win = now() where game = m.game;
+    update matches set crown = 'defended' where id = p_match;
+  elsif c.holder is null or c.last_win <= now() - interval '7 days' or c.holder in (v_win, v_lose) then
+    update crowns set holder = v_win, since = now(), defences = 0, last_win = now() where game = m.game;
+    update matches set crown = 'taken' where id = p_match;
+  else
+    return;                                    -- someone else holds it
+  end if;
+  perform games_goal_bump(p_match, m.winner, v_win, 'crown');
+end $$;
+
+-- The crown as the lobby shows it, or null when nobody holds a live one.
+create function public.games_crown_info(p_game text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('holder', p.username, 'defences', c.defences,
+                            'days', floor(extract(epoch from now() - c.since) / 86400)::integer)
+    from crowns c join players p on p.id = c.holder
+   where c.game = p_game and c.last_win > now() - interval '7 days'
+$$;
+
+-- p_winner beat p_other, or null for a draw between them.
+create function public.games_rival_add(p_game text, p_one uuid, p_other uuid, p_winner uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_a uuid := least(p_one, p_other); v_b uuid := greatest(p_one, p_other);
+begin
+  insert into rivalries (game, a, b, a_wins, b_wins, draws)
+  values (p_game, v_a, v_b, (p_winner = v_a)::int, (p_winner = v_b)::int, (p_winner is null)::int)
+  on conflict (game, a, b) do update
+     set a_wins = rivalries.a_wins + excluded.a_wins, b_wins = rivalries.b_wins + excluded.b_wins,
+         draws = rivalries.draws + excluded.draws;
+end $$;
+
+-- 2 players: the pair's result. 3-4 players: the winner beats each other
+-- person; a drawn match is a draw for every pair still in it.
+create function public.games_rivalry(p_match uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  m matches%rowtype; v_win uuid; r record;
+begin
+  select * into m from matches where id = p_match;
+  if coalesce(m.winner, 0) = 0 then
+    for r in select x.player_id as one, y.player_id as other
+               from match_seats x join match_seats y on y.match_id = x.match_id and y.player_id > x.player_id
+              where x.match_id = p_match and not x.bot and not y.bot and x.out is null and y.out is null loop
+      perform games_rival_add(m.game, r.one, r.other, null);
+    end loop;
+    return;
+  end if;
+  select player_id into v_win from match_seats where match_id = p_match and seat = m.winner and not bot;
+  if v_win is null then
+    return;
+  end if;
+  for r in select player_id from match_seats
+            where match_id = p_match and not bot and player_id is not null and player_id <> v_win loop
+    perform games_rival_add(m.game, v_win, r.player_id, v_win);
+  end loop;
+end $$;
+
+-- A record seen from p_me's side.
+create function public.games_h2h(p_game text, p_me uuid, p_them uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+           'you', coalesce(case when p_me < p_them then r.a_wins else r.b_wins end, 0),
+           'them', coalesce(case when p_me < p_them then r.b_wins else r.a_wins end, 0),
+           'draws', coalesce(r.draws, 0))
+    from (select 1) one
+    left join rivalries r on r.game = p_game and r.a = least(p_me, p_them) and r.b = greatest(p_me, p_them)
+$$;
 
 create or replace function public.games_finish(p_match uuid, p_winner smallint, p_reason text) returns void
 language plpgsql security definer set search_path = public as $$
@@ -350,6 +465,6 @@ begin
                         where player_id = v_me
                           and ((period = 'day' and starts = games_period_start('day'))
                                or (period = 'week' and starts = games_period_start('week')))), '[]'::jsonb),
-    'crown', null,
+    'crown', games_crown_info(p_game),
     'challenges', '[]'::jsonb);
 end $$;

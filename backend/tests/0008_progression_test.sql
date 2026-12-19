@@ -120,7 +120,8 @@ begin
   perform pg_temp.zz_check('finishing win 2 pays once and is listed in the match',
     (pg_temp.zz_goal_row('zz_test_e', 'win')).done and c = 1
     and (select xp_gain >= 80 from match_seats where match_id = mid2 and player_id = pg_temp.zz_id('zz_test_e')));
-  perform games_finish(pg_temp.zz_pair('zz_test_e', 'zz_test_f'), 1::smallint, 'normal');
+  mid := pg_temp.zz_pair('zz_test_e', 'zz_test_f');
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_e'), 'normal');
   perform pg_temp.zz_check('a done goal stays at its target',
     (pg_temp.zz_goal_row('zz_test_e', 'win')).progress = 2);
 
@@ -143,6 +144,44 @@ begin
     (select count(*) filter (where g2->>'period' = 'day') = 3 and count(*) filter (where g2->>'period' = 'week') = 1
        from jsonb_array_elements(v->'goals') g2)
     and v->>'rank' is not null and (v->>'next_at')::int > (v->>'xp')::int);
+
+  -- ── The crown and head-to-head ──
+  delete from crowns where game = 'dots';
+  mid := pg_temp.zz_pair('zz_test_a', 'zz_test_b', 'dots', 'quick');
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_a'), 'normal');
+  perform pg_temp.zz_check('the first quick-match winner takes a free crown',
+    (select crown = 'taken' from matches where id = mid)
+    and (select holder = pg_temp.zz_id('zz_test_a') from crowns where game = 'dots'));
+  mid := pg_temp.zz_pair('zz_test_a', 'zz_test_b', 'dots', 'quick');
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_a'), 'normal');
+  perform pg_temp.zz_check('the holder winning is a defence',
+    (select crown = 'defended' from matches where id = mid)
+    and (select defences = 1 from crowns where game = 'dots'));
+  mid := pg_temp.zz_pair('zz_test_a', 'zz_test_b', 'dots', 'room');
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_b'), 'normal');
+  perform pg_temp.zz_check('an invite room never moves the crown',
+    (select crown is null from matches where id = mid)
+    and (select holder = pg_temp.zz_id('zz_test_a') from crowns where game = 'dots'));
+  mid := pg_temp.zz_pair('zz_test_a', 'zz_test_b', 'dots', 'quick');
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_b'), 'normal');
+  perform pg_temp.zz_check('the challenger winning takes it',
+    (select crown = 'taken' from matches where id = mid)
+    and (select holder = pg_temp.zz_id('zz_test_b') and defences = 0 from crowns where game = 'dots'));
+  perform pg_temp.zz_check('the lobby shows the holder',
+    (games_lobby(pg_temp.zz_token('zz_test_c'), 'dots')->'crown'->>'holder') = 'zz_test_b');
+  update crowns set last_win = now() - interval '8 days' where game = 'dots';
+  perform pg_temp.zz_check('a lapsed crown shows as free',
+    games_lobby(pg_temp.zz_token('zz_test_c'), 'dots')->'crown' = 'null'::jsonb
+    or games_lobby(pg_temp.zz_token('zz_test_c'), 'dots')->'crown' is null);
+  mid := pg_temp.zz_pair('zz_test_c', 'zz_test_d', 'dots', 'quick');
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_d'), 'normal');
+  perform pg_temp.zz_check('the next winner takes a lapsed crown',
+    (select holder = pg_temp.zz_id('zz_test_d') from crowns where game = 'dots'));
+
+  perform pg_temp.zz_check('the pair record reads from both sides',
+    games_h2h('dots', pg_temp.zz_id('zz_test_a'), pg_temp.zz_id('zz_test_b')) = '{"you": 2, "them": 2, "draws": 0}'
+    and games_h2h('dots', pg_temp.zz_id('zz_test_b'), pg_temp.zz_id('zz_test_a')) = '{"you": 2, "them": 2, "draws": 0}'
+    and games_h2h('dots', pg_temp.zz_id('zz_test_a'), pg_temp.zz_id('zz_test_e')) = '{"you": 0, "them": 0, "draws": 0}');
 
   -- (later sections add their checks here)
 end $$;

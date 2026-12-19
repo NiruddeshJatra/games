@@ -71,3 +71,70 @@ def test_not_now_drops_the_banner(app, monkeypatch):
     app.request[1](answered({}))
     assert [kw["p_yes"] for name, kw in calls if name == "games_answer_challenge"] == [False]
     assert not any(b.label in ("play p1", "not now") for b in app.buttons)
+
+
+# ---------------------------------------------------------------- the match
+
+def two_player(app, seats=None, **extra):
+    v = view(seats=2, you=2)
+    for p in v["players"]:
+        p.update((seats or {}).get(p["seat"], {}))
+    for key in ("h2h", "crown"):
+        if key in extra:
+            v[key] = extra[key]
+    app.start_online(v)
+    return v
+
+
+def test_rank_under_names(app):
+    two_player(app, {1: {"rank": "chalk"}, 2: {"rank": "chalk dust"}})
+    assert app.header_sub(1) == "1001 · chalk"
+    assert app.header_sub(2) == "1002 · chalk dust"      # your own rating comes from the view
+    app.draw()
+
+
+def test_looks_colour_marks(app):
+    from engine.progress import LOOK_COLORS
+    from tictactoe.ui import COLOR
+    two_player(app, {1: {"look": "rose"}})
+    assert app.match.colors["X"] == LOOK_COLORS["rose"] and app.match.colors["O"] == COLOR["O"]
+    two_player(app, {1: {"look": "rose"}, 2: {"look": "rose"}})
+    assert app.match.colors["X"] == LOOK_COLORS["rose"] and app.match.colors["O"] == COLOR["O"]
+    two_player(app, {1: {"look": "mystery"}})
+    assert app.match.colors["X"] == COLOR["X"]
+    app.draw()
+
+
+def test_h2h_line(app):
+    two_player(app, h2h={"you": 3, "them": 1, "draws": 0})
+    assert app.h2h_line() == "you lead 3-1"
+    two_player(app, h2h={"you": 1, "them": 1, "draws": 2})
+    assert app.h2h_line() == "level 1-1"
+    two_player(app, h2h={"you": 0, "them": 2, "draws": 0})
+    assert app.h2h_line() == "p1 leads 2-0"
+    two_player(app, h2h={"you": 0, "them": 0, "draws": 0})
+    assert app.h2h_line() == "first meeting"
+    two_player(app)
+    assert app.h2h_line() is None
+    app.draw()
+
+
+def test_sticker_sends_and_floats(app, monkeypatch):
+    calls = calls_to(monkeypatch)
+    app.account = {"username": "me", "token": "t"}
+    two_player(app)
+    app.match.phase = "live"
+    key, rect = app.sticker_spots()[0]
+    app.click(rect.center)
+    sent = [kw for name, kw in calls if name == "games_react"]
+    assert sent and sent[0]["p_sticker"] == key and sent[0]["p_match"] == "m1"
+    assert not any(name == "games_move" for name, _ in calls)
+    v = view(seats=2, you=2, version=2)
+    v["players"][0].update(sticker="fire", sticker_ms=500)
+    app.apply_view(v)
+    assert app.sticker_rows() == [(1, "fire")]
+    app.draw()
+    v = view(seats=2, you=2, version=3)
+    v["players"][0].update(sticker="fire", sticker_ms=2500)
+    app.apply_view(v)
+    assert app.sticker_rows() == []

@@ -33,6 +33,25 @@ begin
   return (v->>'id')::uuid;
 end $$;
 
+create function pg_temp.zz_move(p_match uuid, p_cell integer) returns jsonb language plpgsql as $$
+declare v_token text;
+begin
+  select t.token into v_token from matches m join match_seats s on s.match_id = m.id and s.seat = m.turn
+    join players p on p.id = s.player_id join zz_tokens t on lower(t.username) = lower(p.username)
+   where m.id = p_match;
+  return games_move(v_token, p_match, jsonb_build_object('cell', p_cell));
+end $$;
+
+-- Give a player today's goal with this key and target, whatever today's pick is.
+create function pg_temp.zz_goal(p_user text, p_key text, p_target integer) returns void language sql as $$
+  insert into player_goals (player_id, period, starts, key, target)
+  values (pg_temp.zz_id(p_user), 'day', games_period_start('day'), p_key, p_target)
+  on conflict do nothing $$;
+
+create function pg_temp.zz_goal_row(p_user text, p_key text) returns player_goals language sql as $$
+  select * from player_goals where player_id = pg_temp.zz_id(p_user) and period = 'day'
+     and starts = games_period_start('day') and key = p_key $$;
+
 -- XP the match paid the seat, leaving out goal rewards.
 create function pg_temp.zz_match_xp(p_match uuid, p_user text) returns integer language sql as $$
   select coalesce(s.xp_gain, 0) - coalesce((select sum(case g->>'period' when 'day' then 50 else 200 end)
@@ -40,13 +59,15 @@ create function pg_temp.zz_match_xp(p_match uuid, p_user text) returns integer l
     from match_seats s where s.match_id = p_match and s.player_id = pg_temp.zz_id(p_user) $$;
 
 do $$
-declare mid uuid; v jsonb;
+declare mid uuid; mid2 uuid; v jsonb; g player_goals%rowtype; c integer;
 begin
   insert into zz_tokens values
     ('zz_test_a', games_signup('zz_test_a', 'zz-pass-123')->>'token'),
     ('zz_test_b', games_signup('zz_test_b', 'zz-pass-123')->>'token'),
     ('zz_test_c', games_signup('zz_test_c', 'zz-pass-123')->>'token'),
-    ('zz_test_d', games_signup('zz_test_d', 'zz-pass-123')->>'token');
+    ('zz_test_d', games_signup('zz_test_d', 'zz-pass-123')->>'token'),
+    ('zz_test_e', games_signup('zz_test_e', 'zz-pass-123')->>'token'),
+    ('zz_test_f', games_signup('zz_test_f', 'zz-pass-123')->>'token');
 
   -- ── XP and ranks ──
   mid := pg_temp.zz_pair('zz_test_a', 'zz_test_b');
@@ -75,6 +96,53 @@ begin
   v := games_profile('zz_test_c');
   perform pg_temp.zz_check('the profile shows XP, rank and look',
     (v->>'xp')::int >= 320 and v->>'rank' = 'chalk' and v->>'look' = 'classic');
+
+  -- ── Goals ──
+  perform pg_temp.zz_check('the same day always picks the same goals',
+    games_goal_keys('day', '2026-12-19') = games_goal_keys('day', '2026-12-19')
+    and jsonb_array_length(games_goal_keys('day', '2026-12-19')) = 3
+    and jsonb_array_length(games_goal_keys('week', '2026-12-14')) = 1
+    and games_goal_keys('day', '2026-12-19') <> games_goal_keys('day', '2026-12-20'));
+
+  perform pg_temp.zz_goal('zz_test_e', 'play', 3);
+  perform pg_temp.zz_goal('zz_test_e', 'win', 2);
+  mid := pg_temp.zz_pair('zz_test_e', 'zz_test_f');
+  perform games_finish(mid, pg_temp.zz_seat(mid, 'zz_test_e'), 'normal');
+  perform pg_temp.zz_check('a won match moves play and win',
+    (pg_temp.zz_goal_row('zz_test_e', 'play')).progress = 1 and (pg_temp.zz_goal_row('zz_test_e', 'win')).progress = 1);
+  mid2 := pg_temp.zz_pair('zz_test_e', 'zz_test_f');
+  perform games_finish(mid2, pg_temp.zz_seat(mid2, 'zz_test_e'), 'normal');
+  select count(*) into c from match_seats s, jsonb_array_elements(coalesce(s.goals_done, '[]')) d
+   where s.match_id in (mid, mid2) and s.player_id = pg_temp.zz_id('zz_test_e')
+     and d->>'key' = 'win' and d->>'period' = 'day';
+  insert into zz_out(k, v) values ('win 2', (select goals_done::text from match_seats
+                                             where match_id = mid2 and player_id = pg_temp.zz_id('zz_test_e')));
+  perform pg_temp.zz_check('finishing win 2 pays once and is listed in the match',
+    (pg_temp.zz_goal_row('zz_test_e', 'win')).done and c = 1
+    and (select xp_gain >= 80 from match_seats where match_id = mid2 and player_id = pg_temp.zz_id('zz_test_e')));
+  perform games_finish(pg_temp.zz_pair('zz_test_e', 'zz_test_f'), 1::smallint, 'normal');
+  perform pg_temp.zz_check('a done goal stays at its target',
+    (pg_temp.zz_goal_row('zz_test_e', 'win')).progress = 2);
+
+  perform pg_temp.zz_goal('zz_test_e', 'round_misere', 1);
+  perform pg_temp.zz_goal('zz_test_f', 'round_misere', 1);
+  v := games_create_room(pg_temp.zz_token('zz_test_e'), 'tictactoe', 2, 'misere');
+  perform games_join_room(pg_temp.zz_token('zz_test_f'), 'tictactoe', v->>'code');
+  mid := (v->>'id')::uuid;
+  perform pg_temp.zz_move(mid, 0); perform pg_temp.zz_move(mid, 3);
+  perform pg_temp.zz_move(mid, 1); perform pg_temp.zz_move(mid, 4);
+  perform pg_temp.zz_move(mid, 2);
+  perform pg_temp.zz_check('winning a misere round moves round_misere for the winner only',
+    (select (s.player_id = pg_temp.zz_id('zz_test_e')) = (pg_temp.zz_goal_row('zz_test_e', 'round_misere')).done
+       and (s.player_id = pg_temp.zz_id('zz_test_f')) = (pg_temp.zz_goal_row('zz_test_f', 'round_misere')).done
+       from match_seats s where s.match_id = mid and s.seat = 2));
+
+  v := games_lobby(pg_temp.zz_token('zz_test_a'), 'tictactoe');
+  insert into zz_out(k, v) values ('lobby', v::text);
+  perform pg_temp.zz_check('the lobby lists 3 day goals and 1 week goal',
+    (select count(*) filter (where g2->>'period' = 'day') = 3 and count(*) filter (where g2->>'period' = 'week') = 1
+       from jsonb_array_elements(v->'goals') g2)
+    and v->>'rank' is not null and (v->>'next_at')::int > (v->>'xp')::int);
 
   -- (later sections add their checks here)
 end $$;

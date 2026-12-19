@@ -8,7 +8,7 @@ import pygame as pg
 
 from engine.sound import Mixer
 
-from . import chalk, logic, school, store, ultimate
+from . import chalk, logic, modes, school, store, ultimate
 from .chalk import CHALK, DIM, H, PINK, SLATE, W, YELLOW
 from .online import ONLINE_SCENES, OnlineMixin
 from .ui import (BOARD, COLOR, OK_KEYS, WEB, Button, Dust, Ink, Screen, cell_at, cell_center, cell_size,
@@ -22,22 +22,16 @@ MULTI_ABOUT = {"easy": "makes plenty of mistakes", "medium": "takes wins, blocks
 NUMBER_KEYS = {k: i for i, k in enumerate((pg.K_7, pg.K_8, pg.K_9, pg.K_4, pg.K_5, pg.K_6, pg.K_1, pg.K_2, pg.K_3))}
 NUMBER_KEYS.update({k: i for i, k in enumerate((pg.K_KP7, pg.K_KP8, pg.K_KP9, pg.K_KP4, pg.K_KP5,
                                                 pg.K_KP6, pg.K_KP1, pg.K_KP2, pg.K_KP3))})
-HOW_TO = ["Chalk School: ten teachers, each with a new rule. Win two rounds to clear a level "
-          "and open the next. Stars: clearing it, not losing a round, winning every round.",
-          "Ultimate: nine small boards in a big one. Where you play in a small board sends the other "
-          "player to that board of the big one. Three in a row claims a small board; three claimed "
-          "boards in a row wins.",
-          "Take turns drawing your mark on the board. Two players use a 3x3 board, "
-          "three use 4x4 and four use 5x5.",
-          "Three in a row wins the round: across, down or corner to corner.",
-          "Fill the board with no line and the round is a draw.",
-          "The next player in line starts the next round.",
-          "Play Online pairs you with people on other phones or computers, 2 to 4 at a table. Winning "
-          "raises your rating, losing lowers it. Each move has a 30 second clock: run out, or leave, "
-          "and you are out while the others play on. The first player can fill empty seats with the "
-          "computer and start early.",
-          "Click or tap a square. On a keyboard, use the arrows and Enter (on 3x3 also keys 1 to 9, "
-          "laid out like a number pad). Esc pauses."]
+HOW_TO = ["Take turns drawing your mark. Three in a row wins the round: across, down or corner to "
+          "corner. A full board with no line is a draw. Two players use 3x3, three 4x4, four 5x5.",
+          "Every move has a 10 second clock (15 in ultimate). Run out and your turn is skipped.",
+          "Chalk School: twelve teachers, each with a new rule. Win two rounds to clear a level.",
+          "Ultimate: nine small boards in one. Where you play sends the other player to that board. "
+          "Claim three boards in a row to win.",
+          "Play Online: 2 to 4 at a table, first to 3 round wins. Pick a mode, or mixed for a new one "
+          "each round. Skip 3 turns in a row, or leave, and you are out.",
+          "Tap a square, or use the arrows and Enter (on 3x3 also keys 1 to 9). Tap ? for the rules "
+          "of what you are playing. Esc pauses."]
 CREDITS = [("Tic Tac Toe, chalk edition", 34, CHALK, "title"),
            ("made by niruddeshjatra", 26, CHALK, "hand"),
            ("", 14, DIM, "hand"),
@@ -50,6 +44,7 @@ CREDITS = [("Tic Tac Toe, chalk edition", 34, CHALK, "title"),
 
 BACK_LABELS = ("back", "main menu", "leave match")   # these sound like going back
 SCHOOL_ORDER = [str(k + 1) for k in range(len(school.LEVELS))]   # school levels as the save file names them
+HELP_SPOT = (40, 700)           # the "?" under the board that shows the how-to card again
 
 
 # a tap that started the game reaches it in its first moment; one made during loading never does
@@ -74,6 +69,17 @@ class Match:
         self.wait_until = self.erase_at = 0.0
         self.banner, self.hint = "", ""
         self.level_done, self.clock_left = False, 0.0     # school: someone has won two rounds; move clock
+        self.order, self.moves, self.note = {}, 0, ""      # vanishing: each mark's squares, oldest first
+
+    def how_to(self):
+        """The how-to card for the rules being played."""
+        if self.mode == "ultimate":
+            return "ultimate"
+        if self.rules:
+            r = self.rules
+            return ("vanishing" if r.get("vanish") else "gravity" if r["gravity"]
+                    else "misere" if r["misere"] else "classic")
+        return "classic"
 
     @property
     def vs_computer(self):
@@ -121,6 +127,7 @@ class App(OnlineMixin):
         self.players = 2                                # 2, 3 or 4, chosen before a match
         self.over_buttons = []
         self.first_tap = START_TAP if WEB else 0.0
+        self.card = None                                # the how-to card on screen, by mode
         self.init_online()
         self._make_art()
         self.go("menu")
@@ -176,8 +183,8 @@ class App(OnlineMixin):
                             for k, (label, level, about) in enumerate(options)]
             self.buttons.append(back)
         elif scene == "school":
-            self.buttons = [Button(str(k + 1), (175 + (k % 2) * 250, 214 + (k // 2) * 92),
-                                   lambda k=k: self.open_school(k), size=(230, 76),
+            self.buttons = [Button(str(k + 1), (175 + (k % 2) * 250, 206 + (k // 2) * 76),
+                                   lambda k=k: self.open_school(k), size=(230, 60),
                                    sub=level["name"], seed=60 + k) for k, level in enumerate(school.LEVELS)]
             self.buttons.append(back)
         elif scene == "levels":
@@ -230,6 +237,20 @@ class App(OnlineMixin):
                                   Button("main menu", (300, 510), self.quit_match, seed=43)]
         self.go("play")
         self.begin_round()
+        if mode != "online":
+            self.show_card(self.match.how_to(), first_time=True)
+
+    def show_card(self, mode, first_time=False):
+        """The how-to card for a mode. With first_time, only if this player has not seen it."""
+        if first_time and self.data["options"].get(f"seen_{mode}"):
+            return
+        self.card = mode
+
+    def close_card(self):
+        if self.card:
+            self.data["options"][f"seen_{self.card}"] = True
+            store.save(self.data)
+        self.card = None
 
     def quit_match(self):
         self.paused, self.match, self.eraser_at, self.watch = False, None, None, None
@@ -268,6 +289,7 @@ class App(OnlineMixin):
         m = self.match
         m.board = school.empty(m.rules) if m.rules else [""] * (m.n * m.n)
         m.won, m.forced = [""] * 9, None
+        m.order, m.moves, m.note = {}, 0, ""
         m.turn, m.result, m.phase = m.starter, None, "intro"
         speed, delay = (0.12, 0.1) if fast else (0.2, 0.25)
         speed *= 3 / min(m.n, 5)
@@ -294,7 +316,7 @@ class App(OnlineMixin):
             m.phase = "live"
         elif m.human_turn():
             m.phase = "play"
-            m.clock_left = m.rules["clock"] if m.rules else 0.0
+            m.clock_left = float(modes.clock(m.mode, m.rules["clock"] if m.rules else 0))
         else:
             m.phase, m.wait_until = "cpu", self.now + self.rng.uniform(0.45, 0.85)
 
@@ -303,7 +325,10 @@ class App(OnlineMixin):
         if m.mode == "online":
             self.place_online(i)
             return
-        m.board[i] = m.turn
+        gone = school.place(m.board, m.rules, m.order, i, m.turn) if m.rules else None
+        m.board[i], m.moves, m.note = m.turn, m.moves + 1, ""
+        if gone is not None:
+            self.wipe_cell(gone)
         strokes = mark_strokes(m.turn, cell_center(i, m.n), self.rng, m.scale)
         for k, stroke in enumerate(strokes):
             self.ink.add(stroke, self.now + k * 0.15, 0.26 if m.turn == "O" else 0.13)
@@ -315,6 +340,25 @@ class App(OnlineMixin):
                     self.ink.add(stroke, self.now + 0.3 + k * 0.15, 0.26 if m.turn == "O" else 0.13)
         self.sounds.play("chalk")
         m.phase = "anim"
+
+    def wipe_cell(self, i):
+        """Rub one mark off the board (vanishing), leaving the grid lines."""
+        m = self.match
+        cs = cell_size(m.n)
+        r = pg.Rect(0, 0, cs - 20, cs - 20)
+        r.center = cell_center(i, m.n)
+        self.layer.fill((0, 0, 0, 0), r)
+        self.dust.emit(r.center, 0.9)
+        self.sounds.play("erase")
+
+    def skip_turn(self):
+        """The clock ran out: the turn passes on (in ultimate the next player may go anywhere)."""
+        m = self.match
+        m.note = "time's up: turn skipped" if m.vs_computer else f"time's up: {m.name(m.turn)} skipped"
+        m.forced = None
+        m.turn = m.next_mark(m.turn)
+        self.sounds.play("back")
+        self.next_turn()
 
     def after_place(self):
         m = self.match
@@ -331,7 +375,7 @@ class App(OnlineMixin):
                 self.next_turn()
             return
         if m.rules:
-            done = school.result(m.board, m.rules)
+            done = school.result(m.board, m.rules, m.moves)
             won = done if done and done[0] != "draw" else None
             if done and not won:
                 m.result = done
@@ -459,6 +503,8 @@ class App(OnlineMixin):
         online = self.scene == "play" and m is not None and m.mode == "online"
         if self.scene != "play" or m is None or (self.paused and not online):
             return
+        if self.card and not online:          # the game waits while its how-to card is up
+            return
         self.now += dt                       # an online match goes on while paused: the clock is real
         self.ink.update(self.layer, self.now, self.dust)
         if online and m.phase != "intro" and m.phase != "erase":
@@ -471,13 +517,14 @@ class App(OnlineMixin):
             self.finish_round()
         elif m.phase == "play" and m.clock_left:
             m.clock_left = max(0.0, m.clock_left - dt)
-            if not m.clock_left:                           # out of time: a move is made for you
-                self.place(self.rng.choice(school.legal(m.board, m.rules)))
+            if not m.clock_left:                           # out of time: the turn is skipped
+                self.skip_turn()
         elif m.phase == "cpu" and self.now >= m.wait_until and m.mode == "ultimate":
             self.place(ultimate.choose(m.board, m.won, m.forced, m.turn, m.level, self.rng))
         elif m.phase == "cpu" and self.now >= m.wait_until and m.rules:
             level = school.LEVELS[m.level]
-            self.place(school.teacher_move(m.board, m.rules, m.turn, level["teacher"], self.rng, level.get("slip")))
+            self.place(school.teacher_move(m.board, m.rules, m.turn, level["teacher"], self.rng, level.get("slip"),
+                                           m.order, m.moves))
         elif m.phase == "cpu" and self.now >= m.wait_until:
             self.place(logic.choose_move(m.board, m.turn, m.level, self.rng, m.players))
         elif m.phase == "erase":
@@ -527,6 +574,9 @@ class App(OnlineMixin):
             return
         if self.fields and not WEB:
             self.fields.focus = None
+        if self.card and self.scene == "play":
+            self.close_card()
+            return
         for button in self.active_buttons():
             if button.rect.collidepoint(pos):
                 self.press(button)
@@ -534,7 +584,9 @@ class App(OnlineMixin):
         if self.scene != "play" or self.paused:
             return
         m = self.match
-        if math.dist(pos, (300, 50)) < 28:
+        if math.dist(pos, HELP_SPOT) < 26 and m.phase != "over":
+            self.show_card(self.card_mode())
+        elif math.dist(pos, (300, 50)) < 28:
             self.paused, self.focus = True, 0
         elif m.phase == "play":
             i = self.target(cell_at(pos, m.n))
@@ -567,7 +619,13 @@ class App(OnlineMixin):
         if self.scene != "play":
             return
         m = self.match
-        if key in (pg.K_ESCAPE, pg.K_p):
+        if self.card:
+            if key in OK_KEYS or key == pg.K_ESCAPE:
+                self.close_card()
+            return
+        if key == pg.K_SLASH:                              # "?" on most keyboards
+            self.show_card(self.card_mode())
+        elif key in (pg.K_ESCAPE, pg.K_p):
             self.paused, self.focus = True, 0
         elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
             self.next_round()
@@ -582,6 +640,9 @@ class App(OnlineMixin):
             elif m.n == 3 and key in NUMBER_KEYS and self.target(NUMBER_KEYS[key]) is not None:
                 self.cursor = NUMBER_KEYS[key]
                 self.place(self.target(self.cursor))
+
+    def card_mode(self):
+        return self.online_card_mode() if self.match.mode == "online" else self.match.how_to()
 
     def target(self, i):
         """The square a tap on square i fills, or None: taken, out of play, or (with gravity)
@@ -705,6 +766,7 @@ class App(OnlineMixin):
                 glow.fill((*COLOR[m.turn], 26))
                 c.blit(glow, (x - size // 2 + 5, y - size // 2 + 5))
         c.blit(self.layer, (0, 0))
+        self.draw_fading(m.rules, m.order)
         self.draw_cursor()
         if self.eraser_at:
             x, y = self.eraser_at
@@ -713,11 +775,45 @@ class App(OnlineMixin):
             self.draw_online_footer()
         else:
             self.draw_footer()
+        if m.phase != "over" and not self.paused:
+            pg.draw.circle(c, DIM, HELP_SPOT, 19, 2)
+            self.blit_text("?", 28, (HELP_SPOT[0] + 1, HELP_SPOT[1] - 1), DIM, "title")
+        if self.card:
+            self.draw_card()
         if self.paused:
             c.blit(self.dim, (0, 0))
             self.blit_text("paused", 72, (300, 230), kind="title")
             if m.mode == "online":
                 self.blit_text("the clock keeps running", 26, (300, 290), DIM)
+
+    def draw_fading(self, rules, order):
+        """Vanishing: the mark the player to move will lose next flickers."""
+        m = self.match
+        if not rules or not rules.get("vanish") or m.phase not in ("play", "cpu", "live"):
+            return
+        cell = school.oldest(order, rules, m.turn)
+        if cell is None:
+            return
+        cs = cell_size(m.n)
+        veil = pg.Surface((cs - 20, cs - 20), pg.SRCALPHA)
+        veil.fill((*SLATE, int(110 + 90 * math.sin(self.now * 7))))
+        self.canvas.blit(veil, veil.get_rect(center=cell_center(cell, m.n)))
+
+    def draw_card(self):
+        """The how-to card: a slate panel over the board."""
+        title, *lines = modes.HOW_TO[self.card]
+        c = self.canvas
+        panel = pg.Rect(40, 270, 520, 290)
+        c.blit(self.dim, panel, panel)
+        pg.draw.rect(c, CHALK, panel, 2, border_radius=6)
+        self.blit_text(title, 48, (300, 318), YELLOW, "title")
+        y = 380
+        for line in lines:
+            for part in chalk.wrap(line, 24, 480):
+                self.blit_text(part, 24, (300, y))
+                y += 30
+            y += 10
+        self.blit_text("tap to close", 20, (300, 536), DIM)
 
     def draw_header(self):
         c, m = self.canvas, self.match
@@ -804,12 +900,16 @@ class App(OnlineMixin):
         elif m.phase == "cpu":
             who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
             self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 686), COLOR[m.turn] if m.players > 2 else YELLOW)
+            if m.note:
+                self.blit_text(m.note, 22, (300, 720), PINK)
         elif m.phase in ("play", "anim", "intro") and m.human_turn():
             words = "your move" if m.vs_computer else f"{m.name(m.turn)}, your move"
             if m.clock_left and m.phase == "play":
                 words += f"  {math.ceil(m.clock_left)}"
-            self.blit_text(words, 30, (300, 686), PINK if 0 < m.clock_left <= 1.5 else COLOR[m.turn])
-            if m.mode == "ultimate":
+            self.blit_text(words, 30, (300, 686), PINK if 0 < m.clock_left <= 3 else COLOR[m.turn])
+            if m.note:
+                self.blit_text(m.note, 22, (300, 720), PINK)
+            elif m.mode == "ultimate":
                 free = m.forced is None or m.won[m.forced]
                 self.blit_text("any open board" if free else "play in the lit board", 22, (300, 720), DIM)
 

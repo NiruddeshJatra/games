@@ -251,7 +251,8 @@ declare
   v_a uuid := least(p_one, p_other); v_b uuid := greatest(p_one, p_other);
 begin
   insert into rivalries (game, a, b, a_wins, b_wins, draws)
-  values (p_game, v_a, v_b, (p_winner = v_a)::int, (p_winner = v_b)::int, (p_winner is null)::int)
+  values (p_game, v_a, v_b, (p_winner is not distinct from v_a)::int, (p_winner is not distinct from v_b)::int,
+          (p_winner is null)::int)
   on conflict (game, a, b) do update
      set a_wins = rivalries.a_wins + excluded.a_wins, b_wins = rivalries.b_wins + excluded.b_wins,
          draws = rivalries.draws + excluded.draws;

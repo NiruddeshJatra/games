@@ -219,7 +219,7 @@ begin
   v := games_view(mid, pg_temp.zz_id('zz_test_d'));
   insert into zz_out(k, v) values ('view after', (v->'h2h')::text);
   perform pg_temp.zz_check('the finished view carries the record and the XP',
-    v->'h2h'->>'them' = '1'
+    v->'h2h'->>'them' = '2' and v->'h2h'->>'you' = '0'   -- c also beat d in the chalk check above
     and (select (p2->>'xp_gain')::int >= 10 from jsonb_array_elements(v->'players') p2 where p2->>'username' = 'zz_test_d'));
 
   v := games_revenge(pg_temp.zz_token('zz_test_d'), mid);

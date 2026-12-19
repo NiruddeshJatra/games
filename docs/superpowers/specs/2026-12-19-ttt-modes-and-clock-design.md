@@ -25,7 +25,7 @@ every game is a draw. The fix is variety in the game itself, not rewards.
 | mode | board | rules | players |
 |---|---|---|---|
 | classic | 3x3 / 4x4 / 5x5 | three in a row wins | 2-4 |
-| misere | same | make three in a row and you lose; with 3-4 the line-maker is out of the round, last one in wins it | 2-4 |
+| misere | same | make three in a row and you lose; with 3-4 a line is two touching marks (three is too easy to dodge with that many colours), the line-maker is out of the round, last one in wins it | 2-4 |
 | gravity | 5x5 / 6x6 / 7x7 | marks fall down their column; four in a row wins | 2-4 |
 | vanishing | 3x3 / 4x4 / 5x5 | you keep 3 marks, your 4th wipes your oldest (it flickers first); three in a row wins; a round with 10 moves each and no line is a draw | 2-4 |
 | ultimate | 9 boards | the usual ultimate rules | 2 only |

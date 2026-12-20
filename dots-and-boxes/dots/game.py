@@ -255,7 +255,10 @@ class App(OnlineMixin):
         self.card = None
 
     def card_mode(self):
-        return self.match.board or "classic"
+        m = self.match
+        if m.mode == "online" and getattr(m, "view", None):
+            return m.view["state"].get("rmode", "classic")
+        return m.board or "classic"
 
     def quit_match(self):
         self.paused, self.match, self.eraser_at, self.watch = False, None, None, None
@@ -295,6 +298,8 @@ class App(OnlineMixin):
         m.hl, m.blots, m.early, m.safe_gone, m.armed = set(), {}, False, False, None
         if m.page:
             m.lines, m.boxes = notebook.setup(m.page)
+        elif m.mode == "online":
+            self.load_round()                     # the server's page
         elif m.board:
             b = boards.make_board(m.board, m.players, self.rng)
             m.n, m.lines, m.boxes, m.gold = b["n"], b["lines"], b["boxes"], b["gold"]
@@ -401,6 +406,8 @@ class App(OnlineMixin):
     def pick_blot(self, box):
         """Ink blots: your secret box; the computer picks its own, then play starts."""
         m = self.match
+        if m.mode == "online":
+            return self.blot_online(box)
         if m.phase != "blot" or m.boxes[box]:
             return False
         m.blots[m.marks[0]] = box
@@ -413,6 +420,8 @@ class App(OnlineMixin):
     def use_tool(self, kind, target):
         """Your eraser (a line) or highlighter (a box), once a round each."""
         m = self.match
+        if m.mode == "online":
+            return self.tool_online(kind, target)
         return m.phase == "play" and self._tool(m.marks[0], kind, target)
 
     def _tool(self, mark, kind, target):
@@ -1002,7 +1011,7 @@ class App(OnlineMixin):
             tint.fill((250, 214, 60, 90))
             c.blit(tint, box_rect(b, m.n).inflate(-8, -8))
             star(c, box_rect(b, m.n).center, max(9, box_rect(b, m.n).width // 5), ACCENT, False)
-        show = m.blots if m.phase == "over" else {k: v for k, v in m.blots.items() if k == self.my_mark()}
+        show = m.blots if m.phase in ("over", "between") else {k: v for k, v in m.blots.items() if k == self.my_mark()}
         for mark, b in show.items():
             if m.boxes[b] != boards.BLOT:
                 x, y = box_rect(b, m.n).center
@@ -1027,7 +1036,7 @@ class App(OnlineMixin):
             if m.tools[self.my_mark()][kind]:
                 button.draw(c, False, self.arrow)
         hands = [(self.my_mark(), m.cards.get(self.my_mark(), ()))]
-        if m.phase == "over":
+        if m.phase in ("over", "between"):
             hands += [(mark, cards) for mark, cards in m.cards.items() if mark != self.my_mark()]
         x = 300 - 45 * sum(len(cards) for _, cards in hands) + 15
         for mark, cards in hands:

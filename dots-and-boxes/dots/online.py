@@ -12,7 +12,7 @@ import pygame as pg
 
 from engine import net
 
-from . import paper
+from . import boards, logic, paper, store
 from .paper import INK, PENCIL, RED, ACCENT
 from engine.textinput import Field, Fields
 from .ui import INK as COLOR, Button
@@ -44,6 +44,8 @@ class OnlineMixin:
         self.board_tab, self.board_rows = GAME, None
         self.profile, self.profile_call = None, None
         self.confirm_leave = False
+        self.online_board = self.data["options"].get("online_board", "classic")   # the board you ask for
+        self.online_best = 1                                                        # rooms: best of 1, 3 or 5
         rng = random.Random(61)
         self.field_box = {}
         for size in ((340, 54), (220, 76)):
@@ -156,8 +158,13 @@ class OnlineMixin:
                                                          self.invite),
                      ("join a friend", lambda: self.go("join")), ("my profile", lambda: self.go("profile")),
                      ("sign out", self.sign_out)]
-            return self.player_buttons(232, "lobby") + [
-                Button(label, (300, 306 + k * 64), action, size=(340, 50), seed=80 + k)
+            if self.online_board not in boards.available(self.players, "room"):
+                self.online_board = "classic"
+            choice = [Button(self.online_board_label(), (215, 292), self.next_online_board, size=(250, 46), seed=86),
+                      Button(f"best of {self.online_best}", (465, 292), self.next_online_best, size=(170, 46),
+                             seed=87)]
+            return self.player_buttons(232, "lobby") + choice + [
+                Button(label, (300, 356 + k * 58), action, size=(340, 48), seed=80 + k)
                 for k, (label, action) in enumerate(items)] + [back_menu]
         if scene == "join":
             self.fields = Fields([Field("code", (190, 280, 220, 76), "code", 4)])
@@ -225,11 +232,35 @@ class OnlineMixin:
 
     # finding an opponent
 
+    def online_board_label(self):
+        return f"board: {boards.NAMES[self.online_board]}"
+
+    def next_online_board(self):
+        choices = boards.available(self.players, "room")
+        k = choices.index(self.online_board) if self.online_board in choices else -1
+        self.online_board = choices[(k + 1) % len(choices)]
+        self.data["options"]["online_board"] = self.online_board
+        store.save(self.data)
+        self.relabel(self.next_online_board, self.online_board_label())
+
+    def next_online_best(self):
+        self.online_best = {1: 3, 3: 5, 5: 1}[self.online_best]
+        self.relabel(self.next_online_best, f"best of {self.online_best}")
+
+    def relabel(self, action, label):
+        for button in self.buttons:
+            if button.action == action:
+                button.label = label
+
     def quick_match(self):
-        self.send("games_quick_match", self.got_table, p_token=self.token(), p_game=GAME, p_seats=self.players)
+        # quick match has classic and the board of the week; any other board is for rooms
+        mode = self.online_board if self.online_board in boards.available(self.players, "quick") else "classic"
+        self.send("games_quick_match", self.got_table, p_token=self.token(), p_game=GAME, p_seats=self.players,
+                  p_mode=mode)
 
     def invite(self):
-        self.send("games_create_room", self.got_table, p_token=self.token(), p_game=GAME, p_seats=self.players)
+        self.send("games_create_room", self.got_table, p_token=self.token(), p_game=GAME, p_seats=self.players,
+                  p_mode=self.online_board, p_best=self.online_best)
 
     def start_now(self):
         if self.watch:
@@ -317,7 +348,9 @@ class OnlineMixin:
         m.wins = {}                    # rounds won per name, for the 3-4 player header
         m.move_call, m.note, m.finished, m.deadline = None, "", False, None
         m.leaving_to = None
+        m.loaded, m.misses, m.dc = None, 0, False   # (match, round) on the page; my missed turns; a double box
         self.apply_view(view)
+        self.begin_round()                         # again, now with the server's page
 
     def apply_view(self, view):
         m = self.match
@@ -327,7 +360,12 @@ class OnlineMixin:
             ms = view["ms_left"]
             m.deadline = None if ms is None else self.now + ms / 1000
         m.version, m.view, m.you = view["version"], view, view["you"]   # seats change on a rematch
-        marks = view["state"]["marks"]
+        st = view["state"]
+        miss = (st.get("miss") or {}).get(str(m.you), 0)
+        if miss > m.misses and view["status"] == "playing":
+            self.call(f"time's up: a line was drawn for you ({miss} of {boards.MISSES})", 3.0)
+        m.misses = miss
+        marks = st["marks"]
         m.mine = marks[str(m.you)]
         m.seat_names, bots = {}, 0
         for p in view["players"]:
@@ -348,7 +386,7 @@ class OnlineMixin:
         m = self.match
         v = m.view
         return (v and v["status"] == "playing" and v["turn"] == m.you and not m.move_call
-                and not m.me["out"] and m.phase in ("live", "play"))
+                and not m.me["out"] and m.phase in ("live", "play", "blot"))
 
     def turn_name(self):
         m = self.match
@@ -358,13 +396,31 @@ class OnlineMixin:
         """Runs every frame of an online match, after the paper has been drawn."""
         m = self.match
         v = m.view
-        if m.phase in ("live", "play") and v and not self.ink.busy():
-            self.sync_board(v["state"])
-            if v["status"] == "over" and not self.ink.busy():
-                self.finish_online()
+        if m.phase == "between":                  # the last round's page, then the eraser
+            if self.now >= m.wait_until:
+                m.phase, m.erase_at = "erase", self.now
+                self.sounds.play("erase")
+            return
+        if v and m.phase in ("live", "play", "blot"):
+            st = v["state"]
+            key = (v["id"], st.get("round", 1))
+            if m.loaded != key:
+                if m.loaded and m.loaded[0] == v["id"] and st.get("prev") and v["status"] == "playing":
+                    self.show_prev(st)            # a series moved on to its next board
+                else:
+                    self.begin_round(fast=True)
                 return
-        if m.phase in ("live", "play"):
-            m.phase = "play" if self.my_turn() else "live"
+            if not self.ink.busy():
+                self.read_state(st)
+                self.sync_board(st)
+                if v["status"] == "over" and not self.ink.busy():
+                    self.finish_online()
+                    return
+        if m.phase in ("live", "play", "blot"):
+            if self.my_turn():
+                m.phase = "blot" if v["state"].get("phase") == "blot" else "play"
+            else:
+                m.phase, m.armed = "live", None
             if v and v["turn"]:
                 m.turn = v["state"]["marks"][str(v["turn"])]
         elif m.phase == "over" and v and v.get("next_match"):
@@ -375,25 +431,101 @@ class OnlineMixin:
             m.phase, m.erase_at = "erase", self.now
             self.sounds.play("erase")
 
+    def load_round(self):
+        """The server's new page: its size, cut boxes and pre-drawn lines (the rest is drawn as it comes)."""
+        m = self.match
+        v = getattr(m, "view", None)
+        if not v:
+            m.lines, m.boxes = [""] * logic.edge_count(m.n), [""] * (m.n * m.n)
+            return
+        st = v["state"]
+        m.n = st["n"]
+        m.lines = [logic.BLOCK if ch == "#" else logic.INKED if ch == "~" else "" for ch in st["lines"]]
+        m.boxes = [logic.BLOCK if ch == "#" else "" for ch in st["boxes"]]
+        m.loaded, m.dc = (v["id"], st.get("round", 1)), False
+        rmode = st.get("rmode", "classic")
+        if rmode != "classic":
+            self.show_card(rmode, first_time=True)
+
+    def read_state(self, st):
+        """This round's points, marks, tools and the secrets the server shows only you."""
+        m = self.match
+        marks, mine = st["marks"], m.view.get("mine") or {}
+        m.gold, m.hl = set(st.get("gold") or ()), set(st.get("hl") or ())
+        m.misere = bool(st.get("misere"))
+        m.tools = {marks[s]: dict(t) for s, t in (st.get("tools") or {}).items()}
+        m.cards = {m.mine: list(mine["cards"])} if mine.get("cards") else {}
+        m.blots = {m.mine: mine["blot"]} if mine.get("blot") is not None else {}
+        m.done_cards = {mark: [] for mark in m.marks}
+        for s, done in (st.get("cards_done") or {}).items():
+            m.done_cards[marks[s]] = list(done)
+        self.score_all()
+
+    def ink_of(self, ch, marks):
+        """A server character as this side's mark: a seat's ink, cut, pre-drawn or blotted."""
+        return {"#": logic.BLOCK, "~": logic.INKED, "x": boards.BLOT}.get(ch) or marks[ch]
+
+    def show_prev(self, st):
+        """The round that just ended, every secret shown, for a moment before the new page."""
+        m, prev, marks = self.match, st["prev"], st["marks"]
+        m.n = prev["n"]
+        m.lines = ["" if ch == "." else self.ink_of(ch, marks) for ch in prev["lines"]]
+        m.boxes = ["" if ch == "." else self.ink_of(ch, marks) for ch in prev["boxes"]]
+        m.gold, m.hl = set(prev.get("gold") or ()), set(prev.get("hl") or ())
+        m.blots = {marks[s]: b for s, b in (prev.get("blots") or {}).items()}
+        m.cards = {marks[s]: list(c) for s, c in (prev.get("cards") or {}).items()}
+        m.done_cards = {mark: [] for mark in m.marks}
+        for s, done in (prev.get("cards_done") or {}).items():
+            m.done_cards[marks[s]] = list(done)
+        m.cut = logic.BLOCK in m.boxes
+        if m.cut:
+            self.page_dots = self.dots_for(m)
+        self.repaint()
+        self.score_all()
+        self.call(self.round_words(prev.get("winner") or 0, prev.get("round", 1), st), 3.0)
+        m.phase, m.wait_until, m.armed = "between", self.now + 2.2, None
+
+    def team_of(self, seat):
+        return (seat - 1) % 2 + 1
+
+    def round_words(self, winner, r, st):
+        m = self.match
+        if not winner:
+            return f"round {r} is a draw"
+        if st.get("teams"):
+            return f"your team takes round {r}" if winner == self.team_of(m.you) else f"team {winner} takes round {r}"
+        return f"you take round {r}" if winner == m.you else f"{m.seat_names.get(winner, '?')} takes round {r}"
+
     def sync_board(self, state):
         """Draw the lines and boxes the server has that this screen does not yet."""
         m = self.match
         lines, boxes, marks = state["lines"], state["boxes"], state["marks"]
         if any(ch == "." and have for ch, have in zip(lines, m.lines)):
-            self.redraw_board(state)           # a move of ours was refused: draw the board as it is
+            self.redraw_board(state)           # a move of ours was refused, or a line was rubbed out
             return
-        start = self.now
+        start, took = self.now, False
         for e, ch in enumerate(lines):
             if ch != "." and not m.lines[e]:
-                m.lines[e] = marks[ch]
-                self.draw_line(e, marks[ch], start)
-                start += 0.2
+                m.lines[e] = self.ink_of(ch, marks)
+                if m.lines[e] in COLOR:
+                    self.draw_line(e, m.lines[e], start)
+                    start += 0.2
         for b, ch in enumerate(boxes):
             if ch != "." and not m.boxes[b]:
-                m.boxes[b] = marks[ch]
-                m.taken[marks[ch]] += 1
-                self.colour_box(b, marks[ch], start)
-                m.again_mark, m.again_until = marks[ch], self.now + 1.6
+                m.boxes[b] = self.ink_of(ch, marks)
+                self.colour_box(b, m.boxes[b], start)
+                if m.boxes[b] != boards.BLOT:
+                    took = True
+                    m.again_mark, m.again_until = m.boxes[b], self.now + 1.6
+        self.score_all()
+        if not all(m.boxes):
+            if not m.safe_gone and not boards.safe_count(m.lines, m.boxes, m.n):
+                m.safe_gone = True
+                self.call("no safe lines left")
+            dc = boards.double_cross(m.lines, m.boxes, m.n)
+            if dc and not m.dc and took:
+                self.call("double-cross!")
+            m.dc = dc
 
     def again_words(self):
         """What to say after someone takes a box and moves again."""
@@ -403,19 +535,11 @@ class OnlineMixin:
 
     def redraw_board(self, state):
         m = self.match
-        self.ink.queue.clear()
-        self.layer.fill((0, 0, 0, 0))
         marks = state["marks"]
-        m.lines = ["" if ch == "." else marks[ch] for ch in state["lines"]]
-        m.boxes = [""] * len(m.boxes)              # so draw_line colours nothing; boxes follow below
-        for e, mark in enumerate(m.lines):
-            if mark:
-                self.draw_line(e, mark, self.now - 1)
-        m.boxes = ["" if ch == "." else marks[ch] for ch in state["boxes"]]
-        m.taken = {mark: m.boxes.count(mark) for mark in m.marks}
-        for b, mark in enumerate(m.boxes):
-            if mark:
-                self.colour_box(b, mark, self.now - 1)
+        m.lines = ["" if ch == "." else self.ink_of(ch, marks) for ch in state["lines"]]
+        m.boxes = ["" if ch == "." else self.ink_of(ch, marks) for ch in state["boxes"]]
+        self.repaint()
+        self.score_all()
 
     def place_online(self, edge):
         m = self.match
@@ -423,9 +547,38 @@ class OnlineMixin:
             return
         m.lines[edge] = m.mine
         self.draw_line(edge, m.mine)
+        self.send_move({"edge": edge})
+
+    def blot_online(self, box):
+        """Ink blots: your secret box, before the first line."""
+        m = self.match
+        if not self.my_turn() or m.phase != "blot" or m.boxes[box]:
+            return False
+        m.blots = {m.mine: box}
+        self.sounds.play("click")
+        self.send_move({"blot": box})
+        return True
+
+    def tool_online(self, kind, target):
+        """Your eraser (a line) or highlighter (a box): neither ends your move."""
+        m = self.match
+        if not self.my_turn() or m.phase != "play" or not m.tools.get(m.mine, {}).get(kind):
+            return False
+        if kind == "highlight":
+            if m.boxes[target] or target in m.gold or target in m.hl:
+                return False
+        elif m.lines[target] in ("", logic.BLOCK) or any(
+                m.boxes[b] and m.boxes[b] != logic.BLOCK for b in logic.boxes_of(target, m.n)):
+            return False
+        m.tools[m.mine][kind], m.armed = False, None
+        self.sounds.play("erase" if kind == "eraser" else "click")
+        self.send_move({"tool": kind, ("edge" if kind == "eraser" else "box"): target})
+        return True
+
+    def send_move(self, move):
+        m = self.match
         m.note = ""
-        m.move_call = net.rpc("games_move", p_token=self.token(), p_match=m.id, p_move={"edge": edge},
-                              timeout=POLL_TIMEOUT)
+        m.move_call = net.rpc("games_move", p_token=self.token(), p_match=m.id, p_move=move, timeout=POLL_TIMEOUT)
         m.phase = "live"
 
     def finish_online(self):
@@ -435,9 +588,18 @@ class OnlineMixin:
 
     def online_over(self):
         m, v = self.match, self.match.view
-        winner = v["winner"]
-        who = "draw" if winner == 0 else "me" if winner == m.you else "them"
+        st = v["state"]
+        winner, teams = v["winner"], bool(st.get("teams"))
+        mine = self.team_of(m.you) if teams else m.you
+        who = "draw" if winner == 0 else "me" if winner == mine else "them"
         them = m.opponent["username"] if m.players == 2 else m.seat_names.get(winner, "")
+        if teams and winner:
+            them = " & ".join(m.seat_names.get(s, "?") for s in (winner, winner + 2))
+        prev = st.get("prev")
+        if prev and prev.get("round") == st.get("round", 1):    # the last round's secrets, for everyone
+            marks = st["marks"]
+            m.blots = {marks[s]: b for s, b in (prev.get("blots") or {}).items()}
+            m.cards = {marks[s]: list(c) for s, c in (prev.get("cards") or {}).items()}
         m.score[who] += 1
         if winner:
             m.wins[m.seat_names[winner]] = m.wins.get(m.seat_names[winner], 0) + 1
@@ -447,11 +609,11 @@ class OnlineMixin:
             m.banner = "it's a draw"
             self.sounds.play("draw")
         elif who == "me":
-            m.banner = "you win!"
+            m.banner = "your team wins!" if teams else "you win!"
             self.sounds.play("win")
             self.shake = 0.25
         else:
-            m.banner = f"{them} wins"
+            m.banner = f"{them} win" if teams else f"{them} wins"
             self.sounds.play("lose")
         mine_out = m.me["out"]
         if m.players > 2:
@@ -464,8 +626,19 @@ class OnlineMixin:
             m.reason = f"{them} left the game" if who == "me" else "you left the game"
         else:
             m.reason = ""
-        delta = m.me["delta"] or 0
-        m.hint = f"rating {delta:+d}  ->  {v['rating']}"
+        parts = []
+        best = v.get("best") or st.get("best") or 1
+        if best > 1:
+            wins = st.get("wins") or {}
+            keys = ["1", "2"] if teams else [str(p["seat"]) for p in v["players"]]
+            keys.sort(key=lambda k: k != str(mine))           # yours first
+            parts.append("series " + "-".join(str(wins.get(k, 0)) for k in keys))
+        if teams:
+            parts.append("team games are not rated")
+        else:
+            delta = m.me["delta"] or 0
+            parts.append(f"rating {delta:+d}  ->  {v['rating']}")
+        m.hint = "  ·  ".join(parts)
         self.over_buttons = [Button("rematch", (128, 694), self.rematch, size=(156, 48), seed=111),
                              Button("new game", (300, 694), self.new_opponent, size=(156, 48), seed=112),
                              Button("menu", (472, 694), self.quit_match, size=(156, 48), seed=113)]
@@ -535,7 +708,8 @@ class OnlineMixin:
             line = f"signed in as {name}"
             if stats and stats["played"]:
                 line += f"  ·  rating {stats['rating']}  ·  #{stats['rank']}"
-            text(line, 24, (300, 172), ACCENT)
+            text(line, 24, (300, 164), ACCENT)
+            text(f"quick match: classic or this week's {boards.NAMES[boards.week_mode()]}", 20, (300, 192), PENCIL)
         elif scene == "join":
             text("join a friend", 64, (300, 120), kind="title")
             text("type the 4-letter code your friend sees", 24, (300, 190), PENCIL)
@@ -631,24 +805,48 @@ class OnlineMixin:
         m, v = self.match, self.match.view
         live = m.phase in ("play", "live")
         if m.phase != "over" and v:
+            st = v["state"]
+            unit = "boxes" if st.get("rmode", "classic") == "classic" else "points"
+            series = (v.get("best") or 1) > 1
             chips = []
             for p in v["players"]:
                 name = m.seat_names[p["seat"]]
-                sub = f'{m.taken.get(p["mark"], 0)} boxes · ' + ("out" if p["out"] else "computer" if p["bot"]
-                                                                else str(p["rating"]))
-                if m.wins.get(name):
-                    sub += f" · won {m.wins[name]}"
+                sub = f'{m.taken.get(p["mark"], 0)} {unit} · '
+                if st.get("teams"):
+                    sub += "out" if p["out"] else f"team {self.team_of(p['seat'])}"
+                else:
+                    sub += "out" if p["out"] else "computer" if p["bot"] else str(p["rating"])
+                won = (st.get("wins") or {}).get(str(p["seat"]), 0) if series else m.wins.get(name)
+                if won:
+                    sub += f" · won {won}"
                 chips.append((p["mark"], name, sub, bool(p["out"])))
-            turn = v["state"]["marks"].get(str(v["turn"])) if live and v["turn"] else None
+            turn = st["marks"].get(str(v["turn"])) if live and v["turn"] else None
             self.draw_chips(chips, turn)
         self.canvas.blit(self.pause_icon, (276, 26))
-        self.blit_text(f"round {m.round}", 24, (70, 50), PENCIL)
+        top, board = self.series_parts()
+        self.blit_text(top, 22 if board else 24, (120, 40 if board else 50), PENCIL)
+        if board:
+            self.blit_text(board, 20, (120, 64), PENCIL)
         if live and m.deadline is not None and v and v["turn"]:
             left = max(0, math.ceil(m.deadline - self.now))
-            hurry = left <= 10 and v["turn"] == m.you
+            hurry = left <= 5 and v["turn"] == m.you
             self.blit_text(f"{left // 60}:{left % 60:02d}", 30, (530, 50), RED if hurry else PENCIL)
         if self.poll_fails >= 3:
-            self.blit_text("reconnecting...", 22, (90, 80), RED)
+            self.blit_text("reconnecting...", 22, (500, 80), RED)
+
+    def series_parts(self):
+        """("round 2 · best of 3", "gold boxes"): the round, the series and the board, for the header."""
+        m = self.match
+        v = m.view or {}
+        st = v.get("state") or {}
+        best = v.get("best") or st.get("best") or 1
+        top = f"round {st.get('round', 1)} · best of {best}" if best > 1 else f"round {m.round}"
+        rmode = st.get("rmode", "classic")
+        board = boards.NAMES["teams"] if st.get("teams") else "" if rmode == "classic" else boards.NAMES[rmode]
+        return top, board
+
+    def series_line(self):
+        return " · ".join(part for part in self.series_parts() if part)
 
     def draw_online_header(self):
         self.draw_online_chips()
@@ -658,7 +856,8 @@ class OnlineMixin:
         if m.phase == "over":
             # the result sits between the names and the board; the buttons go under the board
             v = m.view
-            color = COLOR[m.mine] if m.banner == "you win!" else PENCIL if m.banner == "it's a draw" else RED
+            color = (COLOR[m.mine] if m.banner in ("you win!", "your team wins!")
+                     else PENCIL if m.banner == "it's a draw" else RED)
             self.blit_text(m.banner, 46, (300, 112), color, "title")
             note = f"{m.reason}  ·  {m.hint}" if m.reason else m.hint
             people = [p for p in v["players"] if not p["bot"] and p["out"] != "resign"] if v else []
@@ -672,11 +871,21 @@ class OnlineMixin:
             elif m.note:
                 note = m.note
             self.blit_text(note, 22, (300, 156), ACCENT if "rematch" in note else PENCIL)
-        elif m.phase in ("play", "live", "anim"):
+        elif m.phase in ("play", "live", "anim", "blot", "between"):
+            blots = m.view and m.view["state"].get("phase") == "blot"
             if m.note:
                 self.blit_text(m.note, 26, (300, 686), RED)
             elif m.move_call:
                 self.blit_text("sending...", 30, (300, 686), PENCIL)
+            elif self.now < m.callout_until:
+                self.blit_text(m.callout, 28, (300, 686), ACCENT)
+            elif m.phase == "between":
+                pass
+            elif m.phase == "blot":
+                self.blit_text("tap a box to blot it (only you see it)", 28, (300, 686), COLOR[m.mine])
+            elif m.armed:
+                self.blit_text("tap a line to rub out" if m.armed == "eraser" else "tap an open box to highlight",
+                               28, (300, 686), ACCENT)
             elif self.now < m.again_until and m.view and m.view["status"] == "playing":
                 self.blit_text(self.again_words(), 30, (300, 686), COLOR[m.again_mark])
             elif m.phase == "play":
@@ -684,6 +893,7 @@ class OnlineMixin:
             elif m.view and m.view["status"] == "playing" and m.me["out"]:
                 self.blit_text("you're out: watching the rest play", 26, (300, 686), PENCIL)
             elif m.view and m.view["status"] == "playing":
-                self.blit_text(f"{self.turn_name()} is thinking" + "." * (int(self.t * 3) % 4), 28,
+                doing = "is picking a blot" if blots else "is thinking"
+                self.blit_text(f"{self.turn_name()} {doing}" + "." * (int(self.t * 3) % 4), 28,
                                (300, 686), PENCIL)
 

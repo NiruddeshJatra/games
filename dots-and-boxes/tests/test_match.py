@@ -43,8 +43,11 @@ def play_round(app, players):
 def test_a_whole_round(app, players):
     m = play_round(app, players)
     n = {2: 4, 3: 5, 4: 6}[players]
-    assert all(m.lines) and all(m.boxes) and len(m.boxes) == n * n
-    assert sum(m.taken.values()) == n * n
+    assert len(m.boxes) == n * n
+    if m.early:                                  # ended once the leader could not be caught
+        assert not all(m.boxes) and "can't be caught" in m.hint
+    else:
+        assert all(m.lines) and all(m.boxes) and sum(m.taken.values()) == n * n
     assert sum(m.score.values()) == 1
     app.next_round()
     for _ in range(300):

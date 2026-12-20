@@ -33,6 +33,7 @@ def run_until(app, *phases, limit=4000):
 def start(app, board, level="medium"):
     app.data["options"]["cpu_board"] = board
     app.start("cpu", level)
+    app.close_card()                     # the first-time how-to card holds the game
     m = app.match
     run_until(app, "play", "blot")
     return m

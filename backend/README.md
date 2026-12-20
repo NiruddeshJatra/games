@@ -6,8 +6,9 @@ niruddeshjatra games. It lives in the **ArcZero** Supabase project
 
 Run the `.sql` files in order in the Supabase SQL editor (0001-0005 applied
 to the live project on 2026-12-13, 0006 on 2026-12-14, 0007 and 0008 on
-2026-12-19). `tests/0007_ttt_modes_test.sql` checks 0007 and
-`tests/0008_progression_test.sql` checks 0008: run each right after its
+2026-12-19; 0009 not applied yet). `tests/0007_ttt_modes_test.sql` checks
+0007, `tests/0008_progression_test.sql` checks 0008 and
+`tests/0009_dots_modes_test.sql` checks 0009: run each right after its
 migration in one transaction; it ends in an error carrying the results, so
 nothing is kept.
 
@@ -62,6 +63,16 @@ How it works:
   winner sees in `games_lobby` for 10 minutes. Stickers (`games_react`) show
   over the sender's name for a moment, one per 3 s. `games_finish` calls
   `games_progress`; names and goal wording live in `engine/progress.py`.
+- Dots boards (0009): a Dots match has a mode (classic, gold, shapes, inked,
+  misere, blitz, blueprints, blots, tools, mixed, teams) and a series of best
+  of 1, 3 or 5 (`matches.best`); each round deals a fresh board
+  (`games_dots_round`). 15 s a move (blitz 5, blot picks 12) plus 2 s grace;
+  when time runs out a line is drawn for the player (`games_dots_skip`) and
+  the third miss in a row puts them out. A round ends early once the leader
+  can't be caught (`games_dots_settled`). Blueprint cards and blots live in
+  `state.secret`, which the view drops; each player sees their own as
+  `mine`. Teams (4 seats, 1+3 vs 2+4) are unrated. Quick match offers
+  classic and the board of the week (`games_dots_week`); rooms offer all.
 - Functions that change a match lock its `matches` row before its seats
   (0004), so two calls on one match never deadlock.
 - `matches_v1` holds the games played before 0003 (two seats only); nothing
@@ -69,7 +80,7 @@ How it works:
 
 Client API: `games_signup`, `games_login`, `games_logout`, `games_me`,
 `games_profile`, `games_leaderboard`, `games_quick_match` (with seats),
-`games_create_room` (with seats), `games_join_room`, `games_start_now`,
+`games_create_room` (with seats, mode and best), `games_join_room`, `games_start_now`,
 `games_poll`, `games_move`, `games_leave`, `games_rematch`,
 `games_snake_end`, `games_lobby`, `games_set_look`, `games_react`,
 `games_revenge`, `games_answer_challenge`.

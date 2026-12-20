@@ -20,10 +20,14 @@ HOW_TO = ["Notebook: ten pages against the computer, each with something new. Ta
           "than the computer to clear a page. Stars for clearing it, then for 60% and 75% of the points.",
           "Take turns drawing a line between two dots next to each other.",
           "Draw the fourth side of a box and it is yours: it gets coloured in and you move again.",
-          "When every box is taken, most boxes wins the round. A tie for most is a draw.",
+          "When every box is taken, or the leader can't be caught, most points wins the round. A tie is a draw.",
           "2 players: 4x4 boxes. 3 players: 5x5. 4 players: 6x6.",
-          "Play Online: 2 to 4 at a table, with ratings and 30 seconds a move. Run out of time or "
-          "leave and you are out; the rest play on.",
+          "15 seconds a move (blitz: 5). Run out and a line is drawn for you; online, miss three turns "
+          "in a row or leave and you are out.",
+          "Boards: gold boxes, shaped pages, pre-drawn lines, misère, blitz, blueprints, ink blots, "
+          "ink tools. Tap ? by the board for its rules.",
+          "Play Online: 2 to 4 at a table, with ratings. Quick match plays classic or the board of the "
+          "week; a room plays any board, best of 1, 3 or 5, and 2v2 teams (not rated) with 4 players.",
           "Click or tap a line. Keyboard: arrows, then Enter. Esc pauses."]
 CREDITS = [("Dots & Boxes, notebook edition", 34, PEN, "title"),
            ("made by niruddeshjatra", 26, PEN, "hand"),

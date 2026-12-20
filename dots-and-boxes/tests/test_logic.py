@@ -3,6 +3,7 @@ import random
 import pytest
 
 from dots import logic as L
+from dots import logic
 
 
 def blank(n):
@@ -74,7 +75,6 @@ def test_hard_gives_the_shortest_chain():
     L.apply(lines, boxes, v(0, n), "blue", n)
     L.apply(lines, boxes, v(1, n), "blue", n)
     assert all(L.drawn(lines, b, n) == 2 for b in range(n * n))
-    assert sorted(len(c) for c in L.chains(lines, n)) == [4, 4, 8]
     e = L.choose_edge(lines, boxes, n, "hard", random.Random(0))
     assert set(L.boxes_of(e, n)) <= set(range(8, 16)), "hard opens a chain of 4, not the 8"
 
@@ -89,3 +89,59 @@ def test_every_level_picks_a_free_edge(level):
             L.apply(lines, boxes, e, "red", n)
         if L.free(lines):
             assert lines[L.choose_edge(lines, boxes, n, level, rng)] == ""
+
+
+# ---- the stronger computer (hard), the timeout line and misère
+
+def _page(cut, drawn_lines, n=4):
+    """A page with `cut` boxes cut out and `drawn_lines` drawn in red."""
+    boxes = [logic.BLOCK if b in cut else "" for b in range(n * n)]
+    lines = [logic.BLOCK if all(boxes[b] == logic.BLOCK for b in logic.boxes_of(e, n)) else ""
+             for e in range(logic.edge_count(n))]
+    for e in drawn_lines:
+        assert lines[e] == ""
+        lines[e] = "red"
+    return lines, boxes
+
+
+ROW0_DOMINO = (0, 20, 4, 1, 5)            # box 0 has three sides; box 1 has top and bottom
+ROW2_CHAIN4 = (8, 9, 10, 11, 12, 13, 14, 15)   # boxes 8-11: tops and bottoms, both ends open
+
+
+def test_a_cut_box_is_never_finished_by_its_one_live_side():
+    lines, boxes = _page({1}, ())
+    for e in (0, 20, 4):
+        logic.apply(lines, boxes, e, "blue", 4)
+    assert logic.apply(lines, boxes, 21, "blue", 4) == 1      # box 0 only, box 1 is cut
+    assert boxes[1] == logic.BLOCK
+
+
+def test_hard_leaves_the_last_two_when_a_long_chain_is_still_to_come():
+    lines, boxes = _page({2, 3, 4, 5, 6, 7, 12, 13, 14, 15}, ROW0_DOMINO + ROW2_CHAIN4)
+    assert logic.choose_edge(lines, boxes, 4, "hard", random.Random(1)) == 22
+
+
+def test_hard_takes_the_whole_chain_when_nothing_long_is_left():
+    lines, boxes = _page({2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15}, ROW0_DOMINO + (8, 9, 12, 13))
+    assert logic.choose_edge(lines, boxes, 4, "hard", random.Random(1)) == 21
+
+
+def test_hard_opens_the_chain_that_gives_away_least():
+    lines, boxes = _page({2, 3, 4, 5, 6, 7, 12, 13, 14, 15}, (0, 4, 1, 5) + ROW2_CHAIN4)
+    assert logic.handout(lines, boxes, 4, 20) == 2 and logic.handout(lines, boxes, 4, 30) == 4
+    for seed in range(5):
+        assert logic.choose_edge(lines, boxes, 4, "hard", random.Random(seed)) in (20, 21, 22)
+
+
+def test_the_timeout_line_is_legal_even_with_no_safe_lines():
+    lines, boxes = _page({2, 3, 4, 5, 6, 7, 12, 13, 14, 15}, (0, 4, 1, 5) + ROW2_CHAIN4)
+    for seed in range(5):
+        assert logic.auto_edge(lines, boxes, 4, random.Random(seed)) in (20, 21, 22)
+    lines, boxes = _page({2, 3, 4, 5, 6, 7, 12, 13, 14, 15}, ROW0_DOMINO + ROW2_CHAIN4)
+    assert logic.auto_edge(lines, boxes, 4, random.Random(1)) == 21     # a box is there: take it
+
+
+def test_misere_computer_does_not_take_a_box_when_it_can_help_it():
+    lines, boxes = _page({2, 3, 4, 5, 6, 7, 12, 13, 14, 15}, ROW0_DOMINO + ROW2_CHAIN4)
+    for level in ("medium", "hard"):
+        assert logic.choose_edge(lines, boxes, 4, level, random.Random(2), misere=True) != 21

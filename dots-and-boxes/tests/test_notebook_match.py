@@ -64,7 +64,12 @@ def test_clearing_a_page_saves_stars_and_opens_the_next(app):
 
 def test_losing_a_page_means_trying_it_again(app):
     app.start("notebook", 0)
-    finish_page(app, 3)
+    run_until(app, "play")
+    m = app.match                       # no game played out first: one you happened to win would leave stars
+    for k in range(len(m.boxes)):
+        m.boxes[k] = "blue" if k < 3 else "red"
+    m.phase = "anim"
+    app.after_place()
     assert app.match.banner == "the computer wins" and "1" not in app.data["stars"]
     app.next_round()
     assert app.match.level == 0

@@ -246,6 +246,14 @@ begin
     and not exists (select 1 from game_stats g join zz_before z using (player_id)
                      where g.game = 'dots' and (g.rating <> z.rating or g.played <> z.played)));
 
+  mid := pg_temp.zz_dots(array['zz_test_a', 'zz_test_b', 'zz_test_c', 'zz_test_d'], 'teams');
+  for k in 1 .. 2 loop
+    perform games_knock_out(mid, k::smallint, 'resign', now());
+  end loop;
+  perform games_knock_out(mid, 4::smallint, 'resign', now());
+  perform pg_temp.zz_check('teams: when one player is left, their team wins (seat 3 is team 1)',
+    (select status = 'over' and winner = 1 from matches where id = mid));
+
   -- ── computer seats ──
   v := games_create_room(pg_temp.zz_token('zz_test_a'), 'dots', 3, 'tools');
   perform games_join_room(pg_temp.zz_token('zz_test_b'), 'dots', v->>'code');

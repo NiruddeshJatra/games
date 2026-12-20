@@ -844,6 +844,9 @@ begin
     into v_left, v_people, v_last
     from match_seats where match_id = p_match and out is null;
   if v_left <= 1 then
+    if m.game = 'dots' and coalesce((m.state->>'teams')::boolean, false) and v_last is not null then
+      v_last := ((v_last - 1) % 2 + 1)::smallint;                          -- the last one's team wins
+    end if;
     perform games_finish(p_match, coalesce(v_last, 0::smallint), p_reason);
   elsif v_people = 0 then
     perform games_finish(p_match, 0::smallint, 'abandoned');

@@ -39,6 +39,7 @@ NOTEBOOK_ORDER = [str(k + 1) for k in range(len(notebook.LEVELS))]   # pages as 
 
 # a tap that started the game reaches it in its first moment; one made during loading never does
 START_TAP = 1.0
+HELP_SPOT = (40, 700)           # the "?" under the board that shows the board's how-to card again
 
 
 class Match:
@@ -108,6 +109,7 @@ class App(OnlineMixin):
         self.players = 2                                # 2, 3 or 4, chosen before a match
         self.over_buttons = []
         self.first_tap = START_TAP if WEB else 0.0
+        self.card = None                                # the how-to card on screen, by board mode
         self.init_online()
         self._make_art()
         self.go("menu")
@@ -140,6 +142,9 @@ class App(OnlineMixin):
                     pg.draw.circle(surf, PEN, dot_pos(r, c, n), 6 if n < 6 else 5)
             self.dots[n] = surf
         self.eraser = paper.eraser()
+        self.tool_btns = [Button("eraser", (150, 752), lambda: self.arm("eraser"), size=(180, 44), seed=171),
+                          Button("highlighter", (450, 752), lambda: self.arm("highlight"), size=(180, 44),
+                                 seed=172)]
         self.dim = pg.Surface((W, H), pg.SRCALPHA)
         self.dim.fill((*PAPER, 225))
 
@@ -170,7 +175,8 @@ class App(OnlineMixin):
                                    sub=page["name"], seed=60 + k) for k, page in enumerate(notebook.LEVELS)]
             self.buttons.append(back)
         elif scene == "levels":
-            self.buttons = []                      # vs computer is always one-on-one
+            self.buttons = [Button(self.board_label(), (300, 196), self.next_board, size=(330, 46), seed=19)]
+            self.focus = 1                         # Enter still starts Easy; vs computer is one-on-one
             for k, (level, label, about) in enumerate(LEVELS):
                 row = self.data["record"][level]
                 if any(row.values()):
@@ -218,10 +224,38 @@ class App(OnlineMixin):
                                   Button("main menu", (300, 510), self.quit_match, seed=43)]
         self.go("play")
         self.begin_round()
+        if mode == "cpu" and self.match.board != "classic":
+            self.show_card(self.match.board, first_time=True)
 
     def cpu_board(self):
         board = self.data["options"].get("cpu_board", "classic")
         return board if board in boards.available(2, "cpu") else "classic"
+
+    def board_label(self):
+        return f"board: {boards.NAMES[self.cpu_board()]}"
+
+    def next_board(self):
+        choices = boards.available(2, "cpu")
+        self.data["options"]["cpu_board"] = choices[(choices.index(self.cpu_board()) + 1) % len(choices)]
+        store.save(self.data)
+        for button in self.buttons:
+            if button.action == self.next_board:
+                button.label = self.board_label()
+
+    def show_card(self, mode, first_time=False):
+        """A board's how-to card. With first_time, only if it has not been seen yet."""
+        if first_time and self.data["options"].get(f"seen_{mode}"):
+            return
+        self.card = mode
+
+    def close_card(self):
+        if self.card:
+            self.data["options"][f"seen_{self.card}"] = True
+            store.save(self.data)
+        self.card = None
+
+    def card_mode(self):
+        return self.match.board or "classic"
 
     def quit_match(self):
         self.paused, self.match, self.eraser_at, self.watch = False, None, None, None
@@ -319,7 +353,7 @@ class App(OnlineMixin):
 
     def colour_box(self, box, mark, start):
         r = box_rect(box, self.match.n).inflate(-12, -12)
-        for k, stroke in enumerate(paper.hatch(r, INK[mark], self.rng, gap=8)):
+        for k, stroke in enumerate(paper.hatch(r, INK.get(mark, PENCIL), self.rng, gap=8)):   # blotted: grey
             self.ink.add(stroke, start + k * 0.012, 0.05)
 
     def place(self, edge):
@@ -341,6 +375,9 @@ class App(OnlineMixin):
         if not m.got and took and boards.double_cross(m.lines, m.boxes, m.n):
             self.call("double-cross!")
         self.draw_line(edge, m.turn)
+        for b in was_open:
+            if m.boxes[b] == boards.BLOT:
+                self.colour_box(b, boards.BLOT, self.now + 0.16)
         m.phase = "anim"
 
     def call(self, words, seconds=2.0):
@@ -427,8 +464,51 @@ class App(OnlineMixin):
                 color = PENCIL if mark == logic.INKED else INK[mark]
                 self.ink.add(paper.line(*edge_ends(e, m.n), 5, color, self.rng, wobble=1.0), start, 0.1)
         for b, mark in enumerate(m.boxes):
-            if mark in INK:
+            if mark in INK or mark == boards.BLOT:
                 self.colour_box(b, mark, start)
+
+    def my_mark(self):
+        m = self.match
+        return m.mine if m.mode == "online" else m.marks[0]
+
+    def tool_buttons(self):
+        """Ink tools: the eraser and highlighter buttons, while it is your move."""
+        m = self.match
+        if not m or self.paused or self.card or m.phase != "play" or not m.tools.get(self.my_mark()):
+            return []
+        for button in self.tool_btns:
+            button.on = m.armed == ("eraser" if button.label == "eraser" else "highlight")
+        return self.tool_btns
+
+    def arm(self, kind):
+        m = self.match
+        if m.tools.get(self.my_mark(), {}).get(kind):
+            m.armed = None if m.armed == kind else kind
+            self.sounds.play("click")
+
+    def tool_click(self, pos):
+        for button in self.tool_buttons():
+            kind = "eraser" if button.label == "eraser" else "highlight"
+            if button.rect.collidepoint(pos) and self.match.tools[self.my_mark()][kind]:
+                button.action()
+                return True
+        return False
+
+    def box_at(self, pos):
+        m = self.match
+        return next((b for b in range(m.n * m.n) if box_rect(b, m.n).collidepoint(pos)), None)
+
+    def use_armed(self, pos):
+        """A tap with a tool picked up: the line to rub out or the box to highlight."""
+        m = self.match
+        target = edge_at(pos, m.n) if m.armed == "eraser" else self.box_at(pos)
+        if target is not None:
+            self.use_tool(m.armed, target)
+
+    def safe_note(self):
+        m = self.match
+        k = boards.safe_count(m.lines, m.boxes, m.n)
+        return f"safe lines: {k}" if k else ""
 
     def after_place(self):
         m = self.match
@@ -549,6 +629,8 @@ class App(OnlineMixin):
         online = self.scene == "play" and m is not None and m.mode == "online"
         if self.scene != "play" or m is None or (self.paused and not online):
             return
+        if self.card and not online:         # the game waits while its how-to card is up
+            return
         self.now += dt                       # an online match goes on while paused: the clock is real
         self.ink.update(self.layer, self.now)
         if online and m.phase != "intro" and m.phase != "erase":
@@ -618,9 +700,22 @@ class App(OnlineMixin):
                 return
         if self.scene != "play" or self.paused:
             return
+        if self.card:
+            self.close_card()
+            return
         m = self.match
         if math.dist(pos, (300, 50)) < 28:
             self.paused, self.focus = True, 0
+        elif not m.page and math.dist(pos, HELP_SPOT) < 24:
+            self.show_card(self.card_mode())
+        elif self.tool_click(pos):
+            pass
+        elif m.phase == "blot":
+            box = self.box_at(pos)
+            if box is not None:
+                self.pick_blot(box)
+        elif m.phase == "play" and m.armed:
+            self.use_armed(pos)
         elif m.phase == "play":
             e = edge_at(pos, m.n)
             if e is not None and not m.lines[e]:
@@ -668,8 +763,13 @@ class App(OnlineMixin):
             return
         if self.scene != "play":
             return
+        if self.card:
+            self.close_card()
+            return
         m = self.match
-        if key in (pg.K_ESCAPE, pg.K_p):
+        if key in (pg.K_e, pg.K_h) and m.phase == "play":
+            self.arm("eraser" if key == pg.K_e else "highlight")
+        elif key in (pg.K_ESCAPE, pg.K_p):
             self.paused, self.focus = True, 0
         elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
             self.next_round()
@@ -782,6 +882,7 @@ class App(OnlineMixin):
         for b in m.gold:                                     # a gold star: this box is worth 2
             r = box_rect(b, m.n)
             star(c, r.center, max(9, r.width // 5), ACCENT, not m.boxes[b])
+        self.draw_marks()
         if self.eraser_at:
             x, y = self.eraser_at
             c.blit(self.eraser, (x - 50, y - 20))
@@ -789,6 +890,9 @@ class App(OnlineMixin):
             self.draw_online_footer()
         else:
             self.draw_footer()
+        self.draw_extras()
+        if self.card:
+            self.draw_card()
         if self.paused:
             c.blit(self.dim, (0, 0))
             self.blit_text("paused", 72, (300, 230), kind="title")
@@ -809,7 +913,8 @@ class App(OnlineMixin):
             self.blit_text(f"{three} for 3 stars", 18, (512, 60), PENCIL)
             self.blit_text(m.page["about"], 20, (300, 658), PENCIL)
             return
-        self.draw_chips([(mark, m.name(mark), f"{m.taken[mark]} boxes · won {m.score[mark]}", False)
+        unit = "boxes" if m.board == "classic" else "points"
+        self.draw_chips([(mark, m.name(mark), f"{m.taken[mark]} {unit} · won {m.score[mark]}", False)
                          for mark in m.marks], m.turn if live else None)
         self.canvas.blit(self.pause_icon, (276, 26))
         self.blit_text(f"round {m.round}", 24, (80, 50), PENCIL)
@@ -859,20 +964,91 @@ class App(OnlineMixin):
             self.blit_text(m.banner, 54, (300, 690), color, "title")
             self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 736),
                            ACCENT if m.hint else PENCIL)
-        elif self.now < m.again_until and m.phase in ("play", "cpu", "anim"):
+        else:
+            line = self.footer_line()
+            if line:
+                self.blit_text(line[0], 30, (300, 700), line[1])
+
+    def footer_line(self):
+        """What the footer says during play, and in what colour."""
+        m = self.match
+        if self.now < m.callout_until:
+            return m.callout, ACCENT
+        if m.phase == "blot":
+            return "tap a box to blot it (only you see it)", PEN
+        if m.armed:
+            return ("tap a line to rub out" if m.armed == "eraser" else "tap an open box to highlight"), ACCENT
+        if self.now < m.again_until and m.phase in ("play", "cpu", "anim"):
             if m.chain >= 2:
                 words = f"chain x{m.chain}!" + (" go again" if m.human_turn() else "")
             else:
                 words = "a box! go again" if m.human_turn() else f"{m.name(m.turn)} goes again"
-            self.blit_text(words, 30, (300, 700), INK[m.turn])
-        elif m.phase == "cpu":
+            return words, INK[m.turn]
+        if m.phase == "cpu":
             who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
-            self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 700), INK[m.turn])
-        elif m.phase in ("play", "anim", "intro") and m.human_turn():
+            return who + "." * (int(self.now * 3) % 4), INK[m.turn]
+        if m.phase in ("play", "anim", "intro") and m.human_turn():
             words = "your move"
             if m.clock_left and m.phase == "play":
                 words += f"  {math.ceil(m.clock_left)}"
-            self.blit_text(words, 30, (300, 700), RED if 0 < m.clock_left <= 1.5 else INK[m.turn])
+            return words, RED if 0 < m.clock_left <= 1.5 else INK[m.turn]
+        return None
+
+    def draw_marks(self):
+        """On the page: highlighted boxes, and blots (yours while playing, everyone's at the end)."""
+        c, m = self.canvas, self.match
+        for b in m.hl:
+            tint = pg.Surface(box_rect(b, m.n).inflate(-8, -8).size, pg.SRCALPHA)
+            tint.fill((250, 214, 60, 90))
+            c.blit(tint, box_rect(b, m.n).inflate(-8, -8))
+            star(c, box_rect(b, m.n).center, max(9, box_rect(b, m.n).width // 5), ACCENT, False)
+        show = m.blots if m.phase == "over" else {k: v for k, v in m.blots.items() if k == self.my_mark()}
+        for mark, b in show.items():
+            if m.boxes[b] != boards.BLOT:
+                x, y = box_rect(b, m.n).center
+                r = max(6, gap(m.n) // 8)
+                for dx, dy, k in ((0, 0, 1.0), (-r, r // 2, 0.5), (r, -r // 2, 0.45), (r // 2, r, 0.4)):
+                    pg.draw.circle(c, INK[mark], (x + dx, y + dy), int(r * k))
+
+    def draw_extras(self):
+        """Under the board: the safe-line count, the "?", tools and blueprint cards."""
+        c, m = self.canvas, self.match
+        if m.page:
+            return
+        if m.phase != "over":
+            note = self.safe_note()
+            if note:
+                self.blit_text(note, 20, (300, 662), PENCIL)
+        if m.board or m.mode == "online":
+            pg.draw.circle(c, PENCIL, HELP_SPOT, 16, 2)
+            self.blit_text("?", 24, HELP_SPOT, PENCIL)
+        for button in self.tool_buttons():
+            kind = "eraser" if button.label == "eraser" else "highlight"
+            if m.tools[self.my_mark()][kind]:
+                button.draw(c, False, self.arrow)
+        hands = [(self.my_mark(), m.cards.get(self.my_mark(), ()))]
+        if m.phase == "over":
+            hands += [(mark, cards) for mark, cards in m.cards.items() if mark != self.my_mark()]
+        x = 300 - 45 * sum(len(cards) for _, cards in hands) + 15
+        for mark, cards in hands:
+            for shape in cards:
+                done = shape in m.done_cards.get(mark, ())
+                for r, col in boards.SHAPES[shape][0]:
+                    rect = pg.Rect(x + col * 10, 752 + r * 10, 9, 9)
+                    pg.draw.rect(c, INK[mark], rect, 0 if done else 1)
+                x += 90
+
+    def draw_card(self):
+        """The how-to card: a slip of paper over the board."""
+        c = self.canvas
+        title, *lines = boards.HOW_TO[self.card]
+        panel = pg.Rect(70, 300, 460, 210)
+        pg.draw.rect(c, PAPER, panel)
+        pg.draw.rect(c, PEN, panel, 3)
+        self.blit_text(title, 44, (300, 345), PEN, "title")
+        for k, line in enumerate(lines):
+            self.blit_text(line, 23, (300, 400 + k * 30), PEN)
+        self.blit_text("tap to go on", 20, (300, 482), PENCIL)
 
 
 def star(surf, center, radius, color, filled=True):

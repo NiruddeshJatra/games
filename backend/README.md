@@ -6,7 +6,7 @@ niruddeshjatra games. It lives in the **ArcZero** Supabase project
 
 Run the `.sql` files in order in the Supabase SQL editor (0001-0005 applied
 to the live project on 2026-12-13, 0006 on 2026-12-14, 0007 and 0008 on
-2026-12-19; 0009 not applied yet). `tests/0007_ttt_modes_test.sql` checks
+2026-12-19, 0009 on 2026-12-20). `tests/0007_ttt_modes_test.sql` checks
 0007, `tests/0008_progression_test.sql` checks 0008 and
 `tests/0009_dots_modes_test.sql` checks 0009: run each right after its
 migration in one transaction; it ends in an error carrying the results, so

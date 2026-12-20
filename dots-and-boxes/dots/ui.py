@@ -10,6 +10,8 @@ from .paper import ACCENT, H, INK as PEN, PAPER, PENCIL, W
 WEB = sys.platform == "emscripten"
 BOARD = pg.Rect(75, 190, 450, 450)
 INK = {"blue": paper.BLUE, "red": paper.RED, "green": paper.GREEN, "purple": paper.PURPLE}
+# a player's look (engine.progress.LOOKS) as a pen on paper; the chalk colours are too pale to read here
+LOOK_INK = {"rose": (205, 70, 130), "sky": (20, 150, 200), "mint": (25, 160, 140), "gold": (190, 145, 20)}
 
 OK_KEYS = (pg.K_RETURN, pg.K_KP_ENTER, pg.K_SPACE)
 

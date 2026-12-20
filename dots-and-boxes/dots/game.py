@@ -8,7 +8,7 @@ import pygame as pg
 
 from engine.sound import Mixer
 
-from . import logic, notebook, paper, store
+from . import boards, logic, notebook, paper, store
 from .online import ONLINE_SCENES, OnlineMixin
 from .paper import ACCENT, H, INK as PEN, PAPER, PENCIL, RED, W
 from .ui import BOARD, INK, OK_KEYS, WEB, Button, Ink, Screen, box_rect, dot_pos, edge_at, edge_ends, gap
@@ -42,8 +42,9 @@ START_TAP = 1.0
 
 
 class Match:
-    def __init__(self, mode, level, players=2):
+    def __init__(self, mode, level, players=2, board="classic"):
         self.mode, self.level, self.players = mode, level, players   # mode: cpu, online or notebook
+        self.board = board if mode == "cpu" else None   # the board mode vs computer (online: the server's)
         self.page = notebook.LEVELS[level] if mode == "notebook" else None
         self.n = self.page["n"] if self.page else logic.SIZES[players]
         self.marks = logic.INKS[:players]
@@ -62,6 +63,12 @@ class Match:
         self.banner, self.hint = "", ""
         self.chain, self.clock_left = 0, 0.0      # boxes in a row this turn; seconds left (blitz)
         self.cleared = False                      # notebook: this page was won
+        self.gold, self.hl = set(self.page["gold"] if self.page else ()), set()   # boxes worth 2
+        self.misere, self.clock = False, 0        # fewest points wins; seconds a move for you (0: none)
+        self.blots, self.cards, self.done_cards, self.tools = {}, {}, {}, {}   # per ink
+        self.cut = self.early = self.safe_gone = self.hit = False
+        self.armed = None                         # the ink tool picked up, waiting for its line or box
+        self.callout, self.callout_until = "", 0.0
 
     def name(self, mark):
         if self.mode in ("cpu", "notebook"):
@@ -195,7 +202,8 @@ class App(OnlineMixin):
                        seed=150 + k, on=k == self.players) for k in (2, 3, 4)]
 
     def start(self, mode, level=None, players=None):
-        self.match = Match(mode, level, 2 if mode in ("cpu", "notebook") else players or self.players)   # vs computer: one-on-one
+        self.match = Match(mode, level, 2 if mode in ("cpu", "notebook") else players or self.players,   # vs computer: one-on-one
+                           board=self.cpu_board())
         self.cursor = 0
         self.layer.fill((0, 0, 0, 0))
         self.ink.queue.clear()
@@ -210,6 +218,10 @@ class App(OnlineMixin):
                                   Button("main menu", (300, 510), self.quit_match, seed=43)]
         self.go("play")
         self.begin_round()
+
+    def cpu_board(self):
+        board = self.data["options"].get("cpu_board", "classic")
+        return board if board in boards.available(2, "cpu") else "classic"
 
     def quit_match(self):
         self.paused, self.match, self.eraser_at, self.watch = False, None, None, None
@@ -246,13 +258,25 @@ class App(OnlineMixin):
 
     def begin_round(self, fast=False):
         m = self.match
+        m.hl, m.blots, m.early, m.safe_gone, m.armed = set(), {}, False, False, None
         if m.page:
             m.lines, m.boxes = notebook.setup(m.page)
-            self.page_dots = self.dots_for(m)
-            for e in m.page["inked"]:
-                self.ink.add(paper.line(*edge_ends(e, m.n), 5, PENCIL, self.rng, wobble=1.0), self.now, 0.1)
+        elif m.board:
+            b = boards.make_board(m.board, m.players, self.rng)
+            m.n, m.lines, m.boxes, m.gold = b["n"], b["lines"], b["boxes"], b["gold"]
+            m.misere, m.clock = b["misere"], b["clock"]
+            m.cards = dict(zip(m.marks, boards.deal(self.rng, m.players))) if m.board == "blueprints" else {}
+            m.tools = ({mark: {"eraser": True, "highlight": True} for mark in m.marks}
+                       if m.board == "tools" else {})
         else:
             m.lines, m.boxes = [""] * logic.edge_count(m.n), [""] * (m.n * m.n)
+        m.cut = logic.BLOCK in m.boxes
+        if m.page or m.cut:
+            self.page_dots = self.dots_for(m)
+        for e, mark in enumerate(m.lines):
+            if mark == logic.INKED:
+                self.ink.add(paper.line(*edge_ends(e, m.n), 5, PENCIL, self.rng, wobble=1.0), self.now, 0.1)
+        m.done_cards = {mark: [] for mark in m.marks}
         m.taken = dict.fromkeys(m.marks, 0)
         m.turn, m.result, m.got, m.phase = m.starter, None, 0, "intro"
         m.wait_until = self.now + (0.15 if fast else 0.4)
@@ -274,9 +298,11 @@ class App(OnlineMixin):
         m = self.match
         if m.mode == "online":
             m.phase = "live"
+        elif m.board == "blots" and m.marks[0] not in m.blots:
+            m.phase = "blot"                      # everyone blots a box before the first line
         elif m.human_turn():
             m.phase = "play"
-            m.clock_left = m.page["clock"] if m.page else 0.0
+            m.clock_left = m.page["clock"] if m.page else m.clock
         else:
             m.phase, m.wait_until = "cpu", self.now + self.rng.uniform(0.35, 0.7)
 
@@ -301,26 +327,126 @@ class App(OnlineMixin):
         if m.mode == "online":
             self.place_online(edge)
             return
-        m.got = logic.apply(m.lines, m.boxes, edge, m.turn, m.n)
-        if m.page:
-            m.taken[m.turn] = notebook.points(m.boxes, m.turn, m.page)
-        else:
-            m.taken[m.turn] += m.got
+        was_open = [b for b in logic.boxes_of(edge, m.n) if not m.boxes[b]]
+        took = m.chain
+        m.got, m.hit = logic.apply(m.lines, m.boxes, edge, m.turn, m.n), False
+        for b in was_open:
+            if m.boxes[b] == m.turn and b in m.blots.values():   # a blotted box: closed, but nobody's
+                m.boxes[b], m.got, m.hit = boards.BLOT, m.got - 1, True
+        if m.hit:
+            self.call("blot! no point")
+        self.check_cards(m.turn)
+        self.score_all()
         m.chain = m.chain + m.got if m.got else 0
+        if not m.got and took and boards.double_cross(m.lines, m.boxes, m.n):
+            self.call("double-cross!")
         self.draw_line(edge, m.turn)
         m.phase = "anim"
 
+    def call(self, words, seconds=2.0):
+        """A line in the footer for a moment: double-cross, no safe lines left, a blot."""
+        m = self.match
+        m.callout, m.callout_until = words, self.now + seconds
+
+    def score_all(self):
+        m = self.match
+        m.taken = {mark: boards.points(m.boxes, mark, m.gold, m.hl, m.done_cards.get(mark, ()))
+                   for mark in m.marks}
+
+    def check_cards(self, mark):
+        """Blueprints: a card is done (+3) once its shape is all one ink, anywhere."""
+        m = self.match
+        for shape in m.cards.get(mark, ()):
+            if shape not in m.done_cards[mark] and boards.fits(m.boxes, m.n, mark, shape):
+                m.done_cards[mark].append(shape)
+                self.call("blueprint! +3" if mark == m.marks[0] else f"{m.name(mark)}: a blueprint, +3")
+
+    def pick_blot(self, box):
+        """Ink blots: your secret box; the computer picks its own, then play starts."""
+        m = self.match
+        if m.phase != "blot" or m.boxes[box]:
+            return False
+        m.blots[m.marks[0]] = box
+        for mark in m.marks[1:]:
+            m.blots[mark] = self.rng.choice([b for b in range(len(m.boxes)) if not m.boxes[b]])
+        self.sounds.play("click")
+        self.next_turn()
+        return True
+
+    def use_tool(self, kind, target):
+        """Your eraser (a line) or highlighter (a box), once a round each."""
+        m = self.match
+        return m.phase == "play" and self._tool(m.marks[0], kind, target)
+
+    def _tool(self, mark, kind, target):
+        m = self.match
+        if not m.tools.get(mark, {}).get(kind):
+            return False
+        if kind == "highlight":
+            if m.boxes[target] or target in m.gold or target in m.hl:
+                return False
+            m.hl.add(target)
+        else:
+            if m.lines[target] in ("", logic.BLOCK) or any(
+                    m.boxes[b] and m.boxes[b] != logic.BLOCK for b in logic.boxes_of(target, m.n)):
+                return False
+            m.lines[target] = ""
+            self.repaint()
+        m.tools[mark][kind], m.armed = False, None
+        self.score_all()
+        self.sounds.play("erase" if kind == "eraser" else "click")
+        return True
+
+    def cpu_tools(self):
+        """The computer's ink tools: highlight a box it is about to take; rub out a line
+        when no safe line is left and that brings one back."""
+        m = self.match
+        tools, n = m.tools.get(m.turn), m.n
+        if not tools:
+            return
+        if tools["highlight"]:
+            for b in range(n * n):
+                if not m.boxes[b] and logic.drawn(m.lines, b, n) == 3 and self._tool(m.turn, "highlight", b):
+                    break
+        if tools["eraser"] and not boards.safe_count(m.lines, m.boxes, n):
+            for e, mark in enumerate(m.lines):
+                if mark in INK:
+                    trial = list(m.lines)
+                    trial[e] = ""
+                    if boards.safe_count(trial, m.boxes, n) and self._tool(m.turn, "eraser", e):
+                        break
+
+    def repaint(self):
+        """Draws the page again from scratch (after a line is rubbed out)."""
+        m = self.match
+        self.ink.queue.clear()
+        self.layer.fill((0, 0, 0, 0))
+        start = self.now - 1
+        for e, mark in enumerate(m.lines):
+            if mark == logic.INKED or mark in INK:
+                color = PENCIL if mark == logic.INKED else INK[mark]
+                self.ink.add(paper.line(*edge_ends(e, m.n), 5, color, self.rng, wobble=1.0), start, 0.1)
+        for b, mark in enumerate(m.boxes):
+            if mark in INK:
+                self.colour_box(b, mark, start)
+
     def after_place(self):
         m = self.match
-        if all(m.boxes):
-            if m.page:                           # recount: a page can be finished from outside a move
-                m.taken = {mark: notebook.points(m.boxes, mark, m.page) for mark in m.marks}
-            top = max(m.taken.values())
+        self.score_all()
+        if not m.page and not all(m.boxes):
+            left = boards.remaining(m.boxes, m.gold, m.hl, sum(t["highlight"] for t in m.tools.values()),
+                                    sum(len(c) - len(m.done_cards.get(k, ())) for k, c in m.cards.items()))
+            m.early = boards.settled(m.taken, left, m.misere)
+        if all(m.boxes) or m.early:
+            top = (min if m.misere else max)(m.taken.values())
             leaders = [mark for mark in m.marks if m.taken[mark] == top]
             m.result = leaders[0] if len(leaders) == 1 else "draw"
             self.finish_round()
             return
-        if m.got:
+        if not m.safe_gone and not boards.safe_count(m.lines, m.boxes, m.n):
+            m.safe_gone = True
+            self.call("no safe lines left")
+        if m.got and not m.hit:
             m.again_until = self.now + 1.2
             self.sounds.play("win" if m.human_turn() else "click")
         else:
@@ -340,6 +466,8 @@ class App(OnlineMixin):
             m.banner = "you win!" if m.mode == "cpu" and who == me else f"{m.name(who)} wins!"
             self.sounds.play("lose" if m.mode == "cpu" and who != me else "win")
             self.shake = 0.2
+            if m.early:
+                m.hint = f"{m.name(who)} can't be caught"
         if m.page:
             self.finish_page()
         if m.mode == "cpu":
@@ -432,10 +560,11 @@ class App(OnlineMixin):
         elif m.phase == "play" and m.clock_left:
             m.clock_left = max(0.0, m.clock_left - dt)
             if not m.clock_left:                           # out of time: a line is drawn for you
-                self.place(self.rng.choice(logic.free(m.lines)))
+                self.place(logic.auto_edge(m.lines, m.boxes, m.n, self.rng))
         elif m.phase == "cpu" and self.now >= m.wait_until:
             level = m.page["teacher"] if m.page else m.level
-            self.place(logic.choose_edge(m.lines, m.boxes, m.n, level, self.rng))
+            self.cpu_tools()
+            self.place(logic.choose_edge(m.lines, m.boxes, m.n, level, self.rng, misere=m.misere))
         elif m.phase == "erase":
             self.update_erase()
 
@@ -649,8 +778,8 @@ class App(OnlineMixin):
             self.draw_header()
         c.blit(self.layer, (0, 0))
         self.draw_cursor()
-        c.blit(self.page_dots if m.page else self.dots[m.n], (0, 0))
-        for b in m.page["gold"] if m.page else ():          # a gold star: this box is worth 2
+        c.blit(self.page_dots if m.page or m.cut else self.dots[m.n], (0, 0))
+        for b in m.gold:                                     # a gold star: this box is worth 2
             r = box_rect(b, m.n)
             star(c, r.center, max(9, r.width // 5), ACCENT, not m.boxes[b])
         if self.eraser_at:

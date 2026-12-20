@@ -10,12 +10,12 @@ import random
 
 import pygame as pg
 
-from engine import net
+from engine import net, progress
 
 from . import boards, logic, paper, store
-from .paper import INK, PENCIL, RED, ACCENT
+from .paper import INK, PENCIL, RED, ACCENT, W
 from engine.textinput import Field, Fields
-from .ui import INK as COLOR, Button
+from .ui import INK as COLOR, LOOK_INK, Button
 
 GAME = "dots"
 GAME_NAMES = [("tictactoe", "Tic Tac Toe"), ("snake", "Snake"), ("dots", "Dots & Boxes"),
@@ -43,6 +43,7 @@ class OnlineMixin:
         self.wait_since = 0.0
         self.board_tab, self.board_rows = GAME, None
         self.profile, self.profile_call = None, None
+        self.lobby_info, self.lobby_call = None, None   # games_lobby: rank, goals, crown, challenges
         self.confirm_leave = False
         self.online_board = self.data["options"].get("online_board", "classic")   # the board you ask for
         self.online_best = 1                                                        # rooms: best of 1, 3 or 5
@@ -65,7 +66,7 @@ class OnlineMixin:
         return self.account["token"] if self.account else ""
 
     def signed_out(self, why="please sign in again"):
-        self.account = None
+        self.account, self.lobby_info = None, None
         net.save_account(None)
         self.watch, self.match = None, None
         self.go("account")
@@ -89,12 +90,27 @@ class OnlineMixin:
         if self.profile_call and self.profile_call.done:
             call, self.profile_call = self.profile_call, None
             if call.ok:
-                self.profile = call.data
+                self.got_profile(call.data)
             elif call.hint == "auth":
                 self.signed_out()
                 return
+        if self.lobby_call and self.lobby_call.done:
+            call, self.lobby_call = self.lobby_call, None
+            if not call.ok and call.hint == "auth":
+                self.signed_out()
+                return
+            self.got_lobby(call)
         self.update_poll()
         m = self.match
+        if m and m.mode == "online" and m.react_call and m.react_call.done:
+            call, m.react_call = m.react_call, None
+            if call.ok:
+                self.apply_view(call.data)
+            elif call.hint == "auth":
+                self.signed_out()
+                return
+            else:
+                m.note = call.error
         if m and m.mode == "online" and m.move_call and m.move_call.done:
             call, m.move_call = m.move_call, None
             if call.ok:
@@ -154,18 +170,10 @@ class OnlineMixin:
         if scene == "lobby":
             if self.account:
                 self.profile_call = net.rpc("games_me", p_token=self.token())
-            items = [("quick match", self.quick_match), ("invite friends" if self.players > 2 else "invite a friend",
-                                                         self.invite),
-                     ("join a friend", lambda: self.go("join")), ("my profile", lambda: self.go("profile")),
-                     ("sign out", self.sign_out)]
+                self.lobby_call = net.rpc("games_lobby", p_token=self.token(), p_game=GAME)
             if self.online_board not in boards.available(self.players, "room"):
                 self.online_board = "classic"
-            choice = [Button(self.online_board_label(), (215, 292), self.next_online_board, size=(250, 46), seed=86),
-                      Button(f"best of {self.online_best}", (465, 292), self.next_online_best, size=(170, 46),
-                             seed=87)]
-            return self.player_buttons(232, "lobby") + choice + [
-                Button(label, (300, 356 + k * 58), action, size=(340, 48), seed=80 + k)
-                for k, (label, action) in enumerate(items)] + [back_menu]
+            return self.lobby_buttons()
         if scene == "join":
             self.fields = Fields([Field("code", (190, 280, 220, 76), "code", 4)])
             return [Button("join", (300, 450), self.join, size=(240, 54), seed=91), back_lobby]
@@ -180,8 +188,26 @@ class OnlineMixin:
         if scene == "profile":
             self.profile = None
             self.profile_call = net.rpc("games_me", p_token=self.token())
-            return [back_lobby]
+            return self.profile_buttons()
         return []
+
+    def lobby_buttons(self):
+        items = [("quick match", self.quick_match), ("invite friends" if self.players > 2 else "invite a friend",
+                                                     self.invite),
+                 ("join a friend", lambda: self.go("join")), ("my profile", lambda: self.go("profile")),
+                 ("sign out", self.sign_out)]
+        choice = [Button(self.online_board_label(), (215, 292), self.next_online_board, size=(250, 46), seed=86),
+                  Button(f"best of {self.online_best}", (465, 292), self.next_online_best, size=(170, 46),
+                         seed=87)]
+        buttons = self.player_buttons(236, "lobby") + choice + [
+            Button(label, (300, 352 + k * 50), action, size=(340, 42), seed=80 + k)
+            for k, (label, action) in enumerate(items)]
+        ch = self.challenge()
+        if ch:
+            buttons += [Button(f"play {ch['from']}", (180, 654), lambda: self.answer_challenge(True),
+                               size=(260, 46), seed=96),
+                        Button("not now", (440, 654), lambda: self.answer_challenge(False), size=(180, 46), seed=97)]
+        return buttons + [Button("back", (300, 756), lambda: self.go("menu"), size=(200, 52), seed=9)]
 
     def open_online(self):
         self.go("lobby" if self.account else "account")
@@ -226,9 +252,95 @@ class OnlineMixin:
 
     def sign_out(self):
         net.rpc("games_logout", p_token=self.token())     # no need to wait for the answer
-        self.account = None
+        self.account, self.lobby_info = None, None
         net.save_account(None)
         self.go("menu")
+
+    # progress: rank, goals, the crown and revenge challenges
+
+    def got_lobby(self, call):
+        if not call.ok:
+            return                        # the lobby works without it
+        self.lobby_info = call.data
+        self.refresh_lobby_buttons()
+
+    def refresh_lobby_buttons(self):
+        if self.scene == "lobby":
+            self.buttons = self.lobby_buttons()
+            self.focus = min(self.focus, len(self.buttons) - 1)
+
+    def challenge(self):
+        return ((self.lobby_info or {}).get("challenges") or [None])[0]
+
+    def answer_challenge(self, yes):
+        ch = self.challenge()
+        if ch:
+            self.send("games_answer_challenge", lambda call: self.answered_challenge(call, ch, yes),
+                      p_token=self.token(), p_challenge=ch["id"], p_yes=yes)
+
+    def answered_challenge(self, call, ch, yes):
+        if call.ok or call.error == "that challenge is gone":     # otherwise keep it to try again
+            info = self.lobby_info or {}
+            info["challenges"] = [c for c in info.get("challenges") or [] if c["id"] != ch["id"]]
+            self.refresh_lobby_buttons()
+        if not call.ok:
+            self.message = call.error
+        elif yes:
+            self.got_table(call)
+
+    def goal_lines(self):
+        lines = []
+        for g in (self.lobby_info or {}).get("goals") or []:
+            words = progress.goal_text(g["key"], g["target"])
+            if g["period"] == "week":
+                words = "this week: " + words
+            lines.append(f"{words}  {g['progress']}/{g['target']}")
+        return lines
+
+    def crown_line(self):
+        crown = (self.lobby_info or {}).get("crown")
+        if not crown:
+            return "crown: up for grabs"
+        days, wins = crown["days"], crown["defences"]
+        held = "today" if days < 1 else f"{days} day{'s' if days != 1 else ''}"
+        return f"crown: {crown['holder']}  ·  {held}  ·  {wins} defence{'s' if wins != 1 else ''}"
+
+    def got_profile(self, data):
+        self.profile = data
+        if self.scene == "profile":
+            self.buttons = self.profile_buttons()
+            self.focus = min(self.focus, len(self.buttons) - 1)
+
+    def look_states(self):
+        """[(look, open, note)] for the player's XP."""
+        xp = (self.profile or {}).get("xp") or 0
+        opens = set(progress.looks_open(xp))
+        return [(look, look in opens, "" if look in opens else f"opens at {rank}") for look, rank in progress.LOOKS]
+
+    def profile_buttons(self):
+        back = Button("back", (300, 740), lambda: self.go("lobby"), size=(200, 52), seed=9)
+        if not self.profile or "xp" not in self.profile:
+            return [back]
+        mine = self.profile.get("look") or "classic"
+        return [Button(look, (70 + k * 115, 618), lambda look=look: self.set_look(look), size=(104, 44),
+                       seed=120 + k, on=look == mine) for k, (look, _, _) in enumerate(self.look_states())] + [back]
+
+    def set_look(self, look):
+        state = next(st for st in self.look_states() if st[0] == look)
+        if not state[1]:
+            self.message = f"{look} {state[2]}"
+            return
+        self.send("games_set_look", self.got_look, p_token=self.token(), p_look=look)
+
+    def got_look(self, call):
+        if not call.ok:
+            self.message = call.error
+            return
+        self.profile["look"] = call.data["look"]
+        self.got_profile(self.profile)
+
+    def revenge(self):
+        self.send("games_revenge", self.got_table, p_token=self.token(), p_match=self.match.id)
 
     # finding an opponent
 
@@ -349,6 +461,7 @@ class OnlineMixin:
         m.move_call, m.note, m.finished, m.deadline = None, "", False, None
         m.leaving_to = None
         m.loaded, m.misses, m.dc = None, 0, False   # (match, round) on the page; my missed turns; a double box
+        m.react_call, m.react_after, m.view_at = None, 0.0, self.now
         self.apply_view(view)
         self.begin_round()                         # again, now with the server's page
 
@@ -367,6 +480,13 @@ class OnlineMixin:
         m.misses = miss
         marks = st["marks"]
         m.mine = marks[str(m.you)]
+        m.view_at = self.now
+        m.colors, used = dict(COLOR), set()       # a look inks its player's lines, first come first served
+        for p in sorted(view["players"], key=lambda p: p["seat"]):
+            look = p.get("look")
+            if not p["bot"] and look in LOOK_INK and look not in used:
+                m.colors[marks[str(p["seat"])]] = LOOK_INK[look]
+                used.add(look)
         m.seat_names, bots = {}, 0
         for p in view["players"]:
             if p["bot"]:
@@ -381,6 +501,85 @@ class OnlineMixin:
             m.opponent = {"username": m.seat_names[them["seat"]], "rating": them["rating"] or 1000}
         else:
             m.theirs, m.opponent = None, {"username": "", "rating": 1000}
+
+    # rank, head-to-head and stickers
+
+    def header_sub(self, seat):
+        """Under a name: rating and rank with two players, the rank alone with three or four."""
+        m, v = self.match, self.match.view
+        p = next((p for p in v["players"] if p["seat"] == seat), None) if v else None
+        rating = v["rating"] if v and seat == m.you else (p or {}).get("rating") or 1000
+        rank = (p or {}).get("rank")
+        if m.players > 2:
+            return rank or str(rating)
+        return f"{rating} · {rank}" if rank else str(rating)
+
+    def h2h_line(self):
+        m = self.match
+        h = (m.view or {}).get("h2h")
+        if not h:
+            return None
+        you, them = h["you"], h["them"]
+        if you == them == 0 and not h.get("draws"):
+            return "first meeting"
+        if you > them:
+            return f"you lead {you}-{them}"
+        if them > you:
+            return f"{m.opponent['username']} leads {them}-{you}"
+        return f"level {you}-{them}"
+
+    def sticker_spots(self):
+        """The stickers, in a column down the right margin beside the board: (key, rect) for each."""
+        spots = []
+        for k, (key, _) in enumerate(progress.STICKERS):
+            rect = pg.Rect(0, 0, 60, 40)
+            rect.center = (564, 250 + k * 66)
+            spots.append((key, rect))
+        return spots
+
+    def sticker_key(self, pos):
+        m = self.match
+        if not (m and m.mode == "online" and m.phase in ("play", "live", "anim", "blot", "between")):
+            return None
+        return next((key for key, rect in self.sticker_spots() if rect.collidepoint(pos)), None)
+
+    def send_sticker(self, key):
+        m = self.match
+        if m.react_call or self.now < m.react_after:
+            return
+        m.react_call = net.rpc("games_react", p_token=self.token(), p_match=m.id, p_sticker=key,
+                               timeout=POLL_TIMEOUT)
+        m.react_after = self.now + 3
+
+    def sticker_rows(self):
+        """Stickers sent in the last 2 s: [(seat, key)]."""
+        m, v = self.match, self.match.view
+        if not v:
+            return []
+        age = (self.now - m.view_at) * 1000
+        return [(p["seat"], p["sticker"]) for p in v["players"]
+                if p.get("sticker") and p.get("sticker_ms") is not None and p["sticker_ms"] + age < 2000]
+
+    def draw_sticker_row(self):
+        m = self.match
+        cooling = m.react_call or self.now < m.react_after
+        names = dict(progress.STICKERS)
+        for key, rect in self.sticker_spots():
+            pg.draw.rect(self.canvas, PENCIL, rect, 1, border_radius=8)
+            self.blit_text(names[key], 22, rect.center, PENCIL if cooling else INK)
+
+    def draw_floating_stickers(self):
+        """A sent sticker rises above its sender's name for 2 s."""
+        m, v = self.match, self.match.view
+        names = dict(progress.STICKERS)
+        seats = [p["seat"] for p in v["players"]] if v else []
+        age = (self.now - m.view_at) * 1000
+        width = W // max(1, len(seats))
+        for seat, key in self.sticker_rows():
+            ms = next(p["sticker_ms"] for p in v["players"] if p["seat"] == seat) + age
+            rise = 14 * min(ms, 2000) / 2000
+            x = width * seats.index(seat) + width // 2 + 46
+            self.blit_text(names.get(key, key), 32, (x, 92 - rise), ACCENT, "title")
 
     def my_turn(self):
         m = self.match
@@ -638,10 +837,28 @@ class OnlineMixin:
         else:
             delta = m.me["delta"] or 0
             parts.append(f"rating {delta:+d}  ->  {v['rating']}")
+        if m.me.get("xp_gain"):
+            parts.append(f"+{m.me['xp_gain']} xp")
         m.hint = "  ·  ".join(parts)
-        self.over_buttons = [Button("rematch", (128, 694), self.rematch, size=(156, 48), seed=111),
-                             Button("new game", (300, 694), self.new_opponent, size=(156, 48), seed=112),
-                             Button("menu", (472, 694), self.quit_match, size=(156, 48), seed=113)]
+        m.cheers = []
+        if m.me.get("rank_up"):
+            m.cheers.append(f"you reached {m.me['rank_up']}!")
+        if v.get("crown") and winner:
+            name = "you" if winner == m.you else m.seat_names.get(winner, "?")
+            m.cheers.append(f"{name} {'took' if v['crown'] == 'taken' else 'kept'} the crown")
+        for g in m.me.get("goals_done") or []:
+            m.cheers.append(f"goal done: {progress.goal_text(g['key'], g['target'])} "
+                            f"+{50 if g['period'] == 'day' else 200}")
+        them_p = next((p for p in v["players"] if p["seat"] != m.you), None) if m.players == 2 else None
+        if them_p and not them_p["bot"] and winner == them_p["seat"]:      # lost to a person: offer revenge
+            items = [("rematch", self.rematch), ("revenge", self.revenge), ("new game", self.new_opponent),
+                     ("menu", self.quit_match)]
+            self.over_buttons = [Button(label, (78 + k * 148, 706), action, size=(138, 48), seed=111 + k)
+                                 for k, (label, action) in enumerate(items)]
+        else:
+            self.over_buttons = [Button("rematch", (128, 706), self.rematch, size=(156, 48), seed=111),
+                                 Button("new game", (300, 706), self.new_opponent, size=(156, 48), seed=112),
+                                 Button("menu", (472, 706), self.quit_match, size=(156, 48), seed=113)]
 
     def rematch(self):
         m = self.match
@@ -702,14 +919,20 @@ class OnlineMixin:
             self.draw_fields()
             text("new here? pick a name and a password, then create account", 20, (300, 446), PENCIL)
         elif scene == "lobby":
-            text("play online", 64, (300, 110), kind="title")
+            text("play online", 64, (300, 86), kind="title")
             name = self.account["username"] if self.account else ""
             stats = ((self.profile or {}).get("games") or {}).get(GAME)
             line = f"signed in as {name}"
+            if self.lobby_info:
+                line += f"  ·  {self.lobby_info['rank']}"
             if stats and stats["played"]:
                 line += f"  ·  rating {stats['rating']}  ·  #{stats['rank']}"
-            text(line, 24, (300, 164), ACCENT)
-            text(f"quick match: classic or this week's {boards.NAMES[boards.week_mode()]}", 20, (300, 192), PENCIL)
+            text(line, 24, (300, 136), ACCENT)
+            if self.lobby_info:
+                text(self.crown_line(), 20, (300, 162), PENCIL)
+            text(f"quick match: classic or this week's {boards.NAMES[boards.week_mode()]}", 20, (300, 187), PENCIL)
+            if self.lobby_info:
+                self.draw_lobby_card()
         elif scene == "join":
             text("join a friend", 64, (300, 120), kind="title")
             text("type the 4-letter code your friend sees", 24, (300, 190), PENCIL)
@@ -723,7 +946,24 @@ class OnlineMixin:
             self.draw_profile()
         if self.message:
             bad = self.message != "one moment..."
-            text(self.message, 24, (300, 470 if scene == "account" else 620), RED if bad else PENCIL)
+            y = {"account": 470, "lobby": 704, "profile": 690}.get(scene, 620)
+            text(self.message, 24, (300, y), RED if bad else PENCIL)
+
+    def draw_lobby_card(self):
+        """Under the buttons: a revenge challenge if there is one, else the goals."""
+        ch = self.challenge()
+        if ch:
+            self.blit_text(f"{ch['from']} wants revenge", 26, (300, 606), ACCENT)
+            return
+        goals = (self.lobby_info or {}).get("goals") or []
+        for k, (g, line) in enumerate(zip(goals, self.goal_lines())):
+            y = 600 + k * 24
+            surf = paper.text(line, 20, ACCENT if g["done"] else PENCIL)
+            rect = surf.get_rect(center=(300, y))
+            self.canvas.blit(surf, rect)
+            if g["done"]:
+                x = rect.left - 22
+                pg.draw.lines(self.canvas, ACCENT, False, [(x, y), (x + 5, y + 6), (x + 14, y - 7)], 3)
 
     def draw_waiting(self):
         text, v = self.blit_text, self.waiting or {}
@@ -779,13 +1019,15 @@ class OnlineMixin:
         if not p:
             text("your profile", 64, (300, 110), kind="title")
             return
-        text(p["username"], 72, (300, 110), ACCENT, "title")
+        text(p["username"], 64, (300, 84), ACCENT, "title")
         joined = p.get("joined") or ""
         if len(joined) >= 7:
-            text(f"playing since {MONTHS[int(joined[5:7]) - 1]} {joined[:4]}", 24, (300, 172), PENCIL)
+            text(f"playing since {MONTHS[int(joined[5:7]) - 1]} {joined[:4]}", 22, (300, 130), PENCIL)
+        if "xp" in p:
+            self.draw_xp_bar(p["xp"])
         games = p.get("games") or {}
         for k, (key, title) in enumerate(GAME_NAMES):
-            y = 250 + k * 78
+            y = 256 + k * 62
             surf = paper.text(title, 32, INK, "title")
             self.canvas.blit(surf, surf.get_rect(midleft=(70, y)))
             s = games.get(key)
@@ -798,7 +1040,28 @@ class OnlineMixin:
             self.canvas.blit(surf, surf.get_rect(midright=(530, y)))
             if sub:
                 surf = paper.text(sub, 20, PENCIL)
-                self.canvas.blit(surf, surf.get_rect(midleft=(70, y + 30)))
+                self.canvas.blit(surf, surf.get_rect(midleft=(70, y + 26)))
+        if "xp" in p:
+            text("looks", 20, (300, 570), PENCIL)
+            for look, open_, note in self.look_states():
+                button = next((b for b in self.buttons if b.label == look), None)
+                if button:
+                    pg.draw.line(self.canvas, LOOK_INK.get(look, INK), (button.rect.left + 18, button.rect.top - 6),
+                                 (button.rect.right - 18, button.rect.top - 6), 4)
+                    if not open_:
+                        text(note.replace("opens ", ""), 18, (button.rect.centerx, button.rect.bottom + 14), PENCIL)
+
+    def draw_xp_bar(self, xp):
+        """Rank, XP, and a bar to the next rank."""
+        floor = max(t for t, _ in progress.RANKS if t <= xp)
+        nxt = progress.next_rank(xp)
+        self.blit_text(f"{progress.rank(xp)}  ·  {xp} xp", 28, (300, 166), ACCENT)
+        bar = pg.Rect(150, 190, 300, 10)
+        pg.draw.rect(self.canvas, PENCIL, bar, 2, border_radius=5)
+        done = 1.0 if not nxt else (xp - floor) / (nxt[1] - floor)
+        if done > 0:
+            pg.draw.rect(self.canvas, ACCENT, (bar.x, bar.y, max(6, round(bar.w * done)), bar.h), border_radius=5)
+        self.blit_text(f"{nxt[1] - xp} xp to {nxt[0]}" if nxt else "top rank", 18, (300, 216), PENCIL)
 
     def draw_online_chips(self):
         """One name per player along the top, the clock top right."""
@@ -815,7 +1078,7 @@ class OnlineMixin:
                 if st.get("teams"):
                     sub += "out" if p["out"] else f"team {self.team_of(p['seat'])}"
                 else:
-                    sub += "out" if p["out"] else "computer" if p["bot"] else str(p["rating"])
+                    sub += "out" if p["out"] else "computer" if p["bot"] else self.header_sub(p["seat"])
                 won = (st.get("wins") or {}).get(str(p["seat"]), 0) if series else m.wins.get(name)
                 if won:
                     sub += f" · won {won}"
@@ -833,6 +1096,11 @@ class OnlineMixin:
             self.blit_text(f"{left // 60}:{left % 60:02d}", 30, (530, 50), RED if hurry else PENCIL)
         if self.poll_fails >= 3:
             self.blit_text("reconnecting...", 22, (500, 80), RED)
+        if m.phase != "over" and m.players == 2:
+            h2h = self.h2h_line()
+            if h2h:
+                self.blit_text(h2h, 20, (300, 100), PENCIL)
+        self.draw_floating_stickers()
 
     def series_parts(self):
         """("round 2 · best of 3", "gold boxes"): the round, the series and the board, for the header."""
@@ -856,7 +1124,7 @@ class OnlineMixin:
         if m.phase == "over":
             # the result sits between the names and the board; the buttons go under the board
             v = m.view
-            color = (COLOR[m.mine] if m.banner in ("you win!", "your team wins!")
+            color = (m.colors[m.mine] if m.banner in ("you win!", "your team wins!")
                      else PENCIL if m.banner == "it's a draw" else RED)
             self.blit_text(m.banner, 46, (300, 112), color, "title")
             note = f"{m.reason}  ·  {m.hint}" if m.reason else m.hint
@@ -871,8 +1139,10 @@ class OnlineMixin:
             elif m.note:
                 note = m.note
             self.blit_text(note, 22, (300, 156), ACCENT if "rematch" in note else PENCIL)
+            self.draw_cheers()
         elif m.phase in ("play", "live", "anim", "blot", "between"):
             blots = m.view and m.view["state"].get("phase") == "blot"
+            self.draw_sticker_row()
             if m.note:
                 self.blit_text(m.note, 26, (300, 686), RED)
             elif m.move_call:
@@ -882,14 +1152,14 @@ class OnlineMixin:
             elif m.phase == "between":
                 pass
             elif m.phase == "blot":
-                self.blit_text("tap a box to blot it (only you see it)", 28, (300, 686), COLOR[m.mine])
+                self.blit_text("tap a box to blot it (only you see it)", 28, (300, 686), m.colors[m.mine])
             elif m.armed:
                 self.blit_text("tap a line to rub out" if m.armed == "eraser" else "tap an open box to highlight",
                                28, (300, 686), ACCENT)
             elif self.now < m.again_until and m.view and m.view["status"] == "playing":
-                self.blit_text(self.again_words(), 30, (300, 686), COLOR[m.again_mark])
+                self.blit_text(self.again_words(), 30, (300, 686), m.colors[m.again_mark])
             elif m.phase == "play":
-                self.blit_text("your move", 30, (300, 686), COLOR[m.mine])
+                self.blit_text("your move", 30, (300, 686), m.colors[m.mine])
             elif m.view and m.view["status"] == "playing" and m.me["out"]:
                 self.blit_text("you're out: watching the rest play", 26, (300, 686), PENCIL)
             elif m.view and m.view["status"] == "playing":
@@ -897,3 +1167,12 @@ class OnlineMixin:
                 self.blit_text(f"{self.turn_name()} {doing}" + "." * (int(self.t * 3) % 4), 28,
                                (300, 686), PENCIL)
 
+    def draw_cheers(self):
+        """The end screen's good news (rank up, the crown, goals) in one line between the board and the buttons."""
+        cheers = getattr(self.match, "cheers", [])
+        if not cheers:
+            return
+        line = "  ·  ".join(cheers)
+        if paper.text(line, 20, ACCENT).get_width() > W - 40:
+            line = f"{cheers[0]}  ·  and {len(cheers) - 1} more"
+        self.blit_text(line, 20, (300, 656), ACCENT)

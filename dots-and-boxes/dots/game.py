@@ -71,6 +71,7 @@ class Match:
         self.gold, self.hl = set(self.page["gold"] if self.page else ()), set()   # boxes worth 2
         self.misere, self.clock = False, 0        # fewest points wins; seconds a move for you (0: none)
         self.blots, self.cards, self.done_cards, self.tools = {}, {}, {}, {}   # per ink
+        self.colors = dict(INK)                   # ink -> colour; online, a player's look can change theirs
         self.cut = self.early = self.safe_gone = self.hit = False
         self.armed = None                         # the ink tool picked up, waiting for its line or box
         self.callout, self.callout_until = "", 0.0
@@ -133,11 +134,7 @@ class App(OnlineMixin):
         self.menu_art = paper.drawn(art, (W, H))
         for x, y in ((70, 52), (110, 52), (70, 92), (110, 92), (490, 52), (530, 52), (490, 92), (530, 92)):
             pg.draw.circle(self.menu_art, PEN, (x, y), 5)
-        self.glyph = {}                           # a coloured-in box per ink, for the name chips
-        for mark in logic.INKS:
-            g = random.Random(8)
-            self.glyph[mark] = paper.drawn(paper.hatch((6, 6, 28, 28), INK[mark], g, gap=6)
-                                           + paper.box((6, 6, 28, 28), INK[mark], 3, g), (40, 40))
+        self.glyph = {}                           # a coloured-in box per colour, for the name chips
         self.dots = {}                            # the board's dots, per board size
         for n in logic.SIZES.values():
             surf = pg.Surface((W, H), pg.SRCALPHA)
@@ -354,7 +351,7 @@ class App(OnlineMixin):
         m = self.match
         a, b = edge_ends(edge, m.n)
         start = self.now if start is None else start
-        self.ink.add(paper.line(a, b, 5, INK[mark], self.rng, wobble=1.0), start, 0.16)
+        self.ink.add(paper.line(a, b, 5, self.pen(mark), self.rng, wobble=1.0), start, 0.16)
         for box in logic.boxes_of(edge, m.n):
             if m.boxes[box] == mark and logic.drawn(m.lines, box, m.n) == 4:
                 self.colour_box(box, mark, start + 0.16)
@@ -362,7 +359,7 @@ class App(OnlineMixin):
 
     def colour_box(self, box, mark, start):
         r = box_rect(box, self.match.n).inflate(-12, -12)
-        for k, stroke in enumerate(paper.hatch(r, INK.get(mark, PENCIL), self.rng, gap=8)):   # blotted: grey
+        for k, stroke in enumerate(paper.hatch(r, self.pen(mark), self.rng, gap=8)):   # blotted: grey
             self.ink.add(stroke, start + k * 0.012, 0.05)
 
     def place(self, edge):
@@ -474,7 +471,7 @@ class App(OnlineMixin):
         start = self.now - 1
         for e, mark in enumerate(m.lines):
             if mark == logic.INKED or mark in INK:
-                color = PENCIL if mark == logic.INKED else INK[mark]
+                color = PENCIL if mark == logic.INKED else self.pen(mark)
                 self.ink.add(paper.line(*edge_ends(e, m.n), 5, color, self.rng, wobble=1.0), start, 0.1)
         for b, mark in enumerate(m.boxes):
             if mark in INK or mark == boards.BLOT:
@@ -719,7 +716,9 @@ class App(OnlineMixin):
         m = self.match
         if math.dist(pos, (300, 50)) < 28:
             self.paused, self.focus = True, 0
-        elif not m.page and math.dist(pos, HELP_SPOT) < 24:
+        elif m.mode == "online" and self.sticker_key(pos):
+            self.send_sticker(self.sticker_key(pos))
+        elif not m.page and not self.online_over_screen() and math.dist(pos, HELP_SPOT) < 24:
             self.show_card(self.card_mode())
         elif self.tool_click(pos):
             pass
@@ -934,16 +933,33 @@ class App(OnlineMixin):
         if m.score["draw"]:
             self.blit_text(f"draws {m.score['draw']}", 22, (520, 50), PENCIL)
 
+    def online_over_screen(self):
+        """The online end screen: its buttons take the row where the "?" sits."""
+        m = self.match
+        return m.mode == "online" and m.phase == "over"
+
+    def pen(self, mark):
+        """The colour an ink draws in: its own, or its player's look online."""
+        m = self.match
+        return m.colors[mark] if m and mark in m.colors else INK.get(mark, PENCIL)
+
+    def glyph_for(self, color):
+        if color not in self.glyph:
+            g = random.Random(8)
+            self.glyph[color] = paper.drawn(paper.hatch((6, 6, 28, 28), color, g, gap=6)
+                                            + paper.box((6, 6, 28, 28), color, 3, g), (40, 40))
+        return self.glyph[color]
+
     def draw_chips(self, chips, turn):
         """One name per player along the top: their ink, their name, a line under whoever is on turn."""
         c = self.canvas
         width = W // len(chips)
         for k, (mark, name, sub, out) in enumerate(chips):
             cx = width * k + width // 2
-            glyph = self.glyph[mark]
+            glyph = self.glyph_for(self.pen(mark))
             glyph.set_alpha(90 if out else 255)
             c.blit(glyph, glyph.get_rect(center=(cx, 98)))
-            color = PENCIL if out else INK[mark]
+            color = PENCIL if out else self.pen(mark)
             size = 30
             label = paper.text(name, size, color, "title")
             while label.get_width() > width - 16 and size > 16:
@@ -952,7 +968,7 @@ class App(OnlineMixin):
             rect = label.get_rect(center=(cx, 134))
             c.blit(label, rect)
             if turn == mark:
-                pg.draw.line(c, INK[mark], (rect.left + 2, rect.bottom + 1), (rect.right - 2, rect.bottom), 3)
+                pg.draw.line(c, self.pen(mark), (rect.left + 2, rect.bottom + 1), (rect.right - 2, rect.bottom), 3)
             self.blit_text(sub, 19, (cx, 161), PENCIL)
 
     def draw_cursor(self):
@@ -963,7 +979,7 @@ class App(OnlineMixin):
         if e is None or m.lines[e]:
             return
         a, b = edge_ends(e, m.n)
-        pg.draw.line(c, paper.mix(INK[m.turn], PAPER, 0.65), a, b, 6)
+        pg.draw.line(c, paper.mix(self.pen(m.turn), PAPER, 0.65), a, b, 6)
         if self.keyboard:
             mid = ((a[0] + b[0]) // 2, (a[1] + b[1]) // 2)
             pg.draw.circle(c, ACCENT, mid, max(8, gap(m.n) // 7), 3)
@@ -973,7 +989,7 @@ class App(OnlineMixin):
         if m.phase == "over":
             who = m.result
             me = m.marks[0]
-            color = PENCIL if who == "draw" else RED if (m.mode == "cpu" and who != me) else INK[who]
+            color = PENCIL if who == "draw" else RED if (m.mode == "cpu" and who != me) else self.pen(who)
             self.blit_text(m.banner, 54, (300, 690), color, "title")
             self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 736),
                            ACCENT if m.hint else PENCIL)
@@ -996,15 +1012,15 @@ class App(OnlineMixin):
                 words = f"chain x{m.chain}!" + (" go again" if m.human_turn() else "")
             else:
                 words = "a box! go again" if m.human_turn() else f"{m.name(m.turn)} goes again"
-            return words, INK[m.turn]
+            return words, self.pen(m.turn)
         if m.phase == "cpu":
             who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
-            return who + "." * (int(self.now * 3) % 4), INK[m.turn]
+            return who + "." * (int(self.now * 3) % 4), self.pen(m.turn)
         if m.phase in ("play", "anim", "intro") and m.human_turn():
             words = "your move"
             if m.clock_left and m.phase == "play":
                 words += f"  {math.ceil(m.clock_left)}"
-            return words, RED if 0 < m.clock_left <= 1.5 else INK[m.turn]
+            return words, RED if 0 < m.clock_left <= 1.5 else self.pen(m.turn)
         return None
 
     def draw_marks(self):
@@ -1021,7 +1037,7 @@ class App(OnlineMixin):
                 x, y = box_rect(b, m.n).center
                 r = max(6, gap(m.n) // 8)
                 for dx, dy, k in ((0, 0, 1.0), (-r, r // 2, 0.5), (r, -r // 2, 0.45), (r // 2, r, 0.4)):
-                    pg.draw.circle(c, INK[mark], (x + dx, y + dy), int(r * k))
+                    pg.draw.circle(c, self.pen(mark), (x + dx, y + dy), int(r * k))
 
     def draw_extras(self):
         """Under the board: the safe-line count, the "?", tools and blueprint cards."""
@@ -1032,7 +1048,7 @@ class App(OnlineMixin):
             note = self.safe_note()
             if note:
                 self.blit_text(note, 20, (300, 662), PENCIL)
-        if m.board or m.mode == "online":
+        if (m.board or m.mode == "online") and not self.online_over_screen():
             pg.draw.circle(c, PENCIL, HELP_SPOT, 16, 2)
             self.blit_text("?", 24, HELP_SPOT, PENCIL)
         for button in self.tool_buttons():
@@ -1048,7 +1064,7 @@ class App(OnlineMixin):
                 done = shape in m.done_cards.get(mark, ())
                 for r, col in boards.SHAPES[shape][0]:
                     rect = pg.Rect(x + col * 10, 752 + r * 10, 9, 9)
-                    pg.draw.rect(c, INK[mark], rect, 0 if done else 1)
+                    pg.draw.rect(c, self.pen(mark), rect, 0 if done else 1)
                 x += 90
 
     def draw_card(self):

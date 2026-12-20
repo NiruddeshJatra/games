@@ -73,7 +73,7 @@ def test_stars_by_share_of_the_points():
 def test_every_level_can_be_cleared_by_a_strong_player():
     for level in notebook.LEVELS:
         n, rng, wins = level["n"], random.Random(11), 0
-        for game in range(6):
+        for game in range(20):
             lines, boxes = notebook.setup(level)
             mark = "blue" if game % 2 == 0 else "red"
             while not all(boxes):
@@ -81,4 +81,4 @@ def test_every_level_can_be_cleared_by_a_strong_player():
                 if not logic.apply(lines, boxes, e, mark, n):
                     mark = "red" if mark == "blue" else "blue"
             wins += notebook.points(boxes, "blue", level) > notebook.points(boxes, "red", level)
-        assert wins >= 2, level["name"]
+        assert wins >= 4, level["name"]

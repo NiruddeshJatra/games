@@ -330,6 +330,7 @@ class App(OnlineMixin, DuelMixin, EndCardMixin):
             m.banner = "out of tries"
             self.sounds.play("lose")
             self.make_card(m.banner, "lose", [("try again", self.next_lock)], stats=stats, lines=lines)
+            self.sounds.music("lose")
             return
         stars = vault.stars(m.run["used"], m.page)
         better = store.award(self.data, VAULT_ORDER[m.level], stars)
@@ -339,6 +340,7 @@ class App(OnlineMixin, DuelMixin, EndCardMixin):
         self.make_card(m.banner, "win", [("done" if last else "next lock", self.next_lock)], stars=stars, stats=stats,
                        lines=lines + (["the vault is open!"] if last else ["a new best"] if better else []))
         self.sounds.play("win")
+        self.sounds.music("win")
         self.shake = 0.25
 
     def next_lock(self):

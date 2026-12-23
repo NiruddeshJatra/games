@@ -1,6 +1,6 @@
 # Safecracker Duel (Guess the Number)
 
-Status: draft for the owner's review. Direction agreed in chat on 2026-12-23.
+Status: approved 2026-12-23. Two numbers changed in the build, as "Evidence" allows: 7 moves, and a tie-break.
 Built after the round card (`2026-12-23-round-card-design.md`).
 
 ## Why
@@ -21,13 +21,15 @@ out and every guess has to count. The Duel is that, against somebody.
      digit, wrong place), as in the Vault.
    - **Ask**: take one of the 3 question cards on the table. You get the true
      answer about the rival's code.
-3. You have 8 moves, and at most 3 of them can be questions.
+3. You have 7 moves, and at most 3 of them can be questions.
 4. The rival sees your guesses and their hints, and which card you took, but not
    its answer. Used cards are replaced. If both take the same card, both get answers.
 5. Crack the code and you win the round. If both crack it in the same turn, the one
-   who asked fewer questions wins; if that is level too, the round is drawn.
-6. Nobody cracks it in 8: whoever has fewer codes left wins; level is a draw. Codes
-   left counts the codes that fit every true answer you were given.
+   who    who asked fewer questions wins.
+6. Nobody cracks it in 7: whoever has fewer codes left wins. Codes left counts the
+   codes that fit every true answer you were given. If 5 or 6 is level, whoever had
+   fewer codes left the turn before wins, or the turn before that, and so on; level
+   all the way is a draw.
 7. No move in time: the move is lost. Three in a row and you are out of the match.
 
 First to 2 round wins (rooms can pick best of 1, 3 or 5). A drawn round scores for
@@ -132,13 +134,20 @@ failed: strong play never asked. With the 8-move limit (500 rounds), careful
 players crack it on about turn 4 or 5 and never ran out, and 33-39% of rounds were
 cracked by both on the same turn, before the fewer-questions rule.
 
-So two numbers need a real check in the build, by simulation and then by playing:
+Checked again with the real rules and characters (50 to 260 rounds a pairing):
 
-- Moves: 8 suits people learning. If it never bites, drop to 7 or 6.
-- Drawn rounds after rule 5: if above about 15%, add a further tie-break.
+- **Characters rank in order**: Logical beats Forgetful 92 to 8, Trickster beats
+  Logical 68 to 32.
+- **Moves**: careful players crack it on turn 4 or 5 and never run out at 8, 7 or 6.
+  Loose play (Forgetful against itself) runs out in 10% of rounds at 8 moves, 19% at
+  7 and 33% at 6. So 7: it bites when you waste moves.
+- **Drawn rounds**: 27-30% between careful players, so rule 6 got its tie-break. After
+  it they are close to 0%.
+- **Tricks**: between two Tricksters the round's winner had faked a hint about as
+  often as not. Moving the lock is a last resort and wins less. About 6 in 10 liar
+  calls were right. Neither trick decides a round alone, so both stay.
 
-Tricks have not been simulated yet. If one is used in nearly every winning round,
-or never, it gets changed.
+People have not played it yet; the numbers may move again after that.
 
 ## Approaches considered
 

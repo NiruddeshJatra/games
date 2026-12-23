@@ -6,11 +6,9 @@ niruddeshjatra games. It lives in the **ArcZero** Supabase project
 
 Run the `.sql` files in order in the Supabase SQL editor (0001-0005 applied
 to the live project on 2026-12-13, 0006 on 2026-12-14, 0007 and 0008 on
-2026-12-19, 0009 on 2026-12-20). `tests/0007_ttt_modes_test.sql` checks
-0007, `tests/0008_progression_test.sql` checks 0008 and
-`tests/0009_dots_modes_test.sql` checks 0009: run each right after its
-migration in one transaction; it ends in an error carrying the results, so
-nothing is kept.
+2026-12-19, 0009 on 2026-12-20, 0010 not yet). `tests/000N_*_test.sql`
+checks migration N (0007 on): run it right after its migration in one
+transaction; it ends in an error carrying the results, so nothing is kept.
 
 How it works:
 
@@ -73,6 +71,13 @@ How it works:
   `state.secret`, which the view drops; each player sees their own as
   `mine`. Teams (4 seats, 1+3 vs 2+4) are unrated. Quick match offers
   classic and the board of the week (`games_dots_week`); rooms offer all.
+- Rounds (0010): after a round the next starts 15 s later, or a second after
+  everyone still in has called `games_ready` (the round card's button).
+  `state.ready` lists who has; the view's `starts_ms` counts down to it. A
+  move by whoever is on turn also starts the round, for older apps that never
+  call it. `state.rounds` keeps a line per finished round (winner, seconds,
+  moves, slowest moves, Dots' scoring moves, Guess's closest misses) for the
+  cards; the round in play is in `state.tally`, which the view drops.
 - Functions that change a match lock its `matches` row before its seats
   (0004), so two calls on one match never deadlock.
 - `matches_v1` holds the games played before 0003 (two seats only); nothing

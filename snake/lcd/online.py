@@ -336,7 +336,7 @@ class OnlineMixin:
         m.opened = m.heard = m.sent = self.now
         m.reported = False
         m.end, m.tally = None, new_tally()
-        self.sounds.music(None)
+        self.sounds.music("play")
 
     def apply_view(self, view):
         m = self.match
@@ -370,7 +370,7 @@ class OnlineMixin:
                 m.id, m.version, m.view, m.finished, m.note = v["next_match"], -1, None, False, ""
                 m.phase, m.round, m.end, m.state = "rematch", m.round + 1, None, None
                 m.tally = new_tally()
-                self.sounds.music(None)
+                self.sounds.music("play")
                 self.poll_at = 0.0
             return
         if m.phase == "rematch":

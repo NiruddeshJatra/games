@@ -159,6 +159,22 @@ def test_sound_off_silences_music_and_on_brings_it_back():
         m.update(0.05)
 
 
+def test_music_switch_leaves_the_effects_alone():
+    m = make({"tap": [tone()]}, beds={"menu": tone(5)})
+    m.music("menu")
+    for _ in range(40):
+        m.update(0.05)
+    m.music_on = False
+    m.update(0.05)
+    assert m.bed_volume("menu") == 0 and m.play("tap").get_volume() > 0.8
+    m.music_on = True
+    m.update(0.05)
+    assert m.bed_volume("menu") == pytest.approx(0.6, abs=0.01)
+    m.music(None)
+    for _ in range(40):
+        m.update(0.05)
+
+
 def test_mixer_without_audio_device_is_silent(monkeypatch):
     monkeypatch.setattr(pg.mixer, "get_init", lambda: None)
     monkeypatch.setattr(pg.mixer, "init", lambda *a, **k: (_ for _ in ()).throw(pg.error("no device")))

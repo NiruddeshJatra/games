@@ -642,7 +642,7 @@ class OnlineMixin:
             m.round += 1
             self.poll_at = 0.0
             m.phase, m.erase_at, m.end = "erase", self.now, None
-            self.sounds.music(None)
+            self.sounds.music("play")
             self.sounds.play("erase")
 
     def end_online_round(self, prev):

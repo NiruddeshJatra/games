@@ -50,7 +50,7 @@ class DuelMixin:
         m.duel, m.phase, m.entry, m.end = True, "live", "", None
         m.ask = m.armed = m.pick = m.out = m.full = None
         m.menu, m.crossed, m.bot_at, m.fits = [], set(), 0.0, []
-        self.sounds.music(None)
+        self.sounds.music("play")
         if state is None:
             m.full = duel.new_match(3, self.rng)
             m.seat_names = {1: "you", 2: dict((k, n) for k, n, _ in CHARACTERS)[m.level]}

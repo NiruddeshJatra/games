@@ -94,7 +94,7 @@ def test_practice_and_level_cards(app):  # noqa: F811
         assert app.sounds._bed == ("win" if done == "clear" else "lose")
         wait(app, 2.2)
         app.next_round()
-        assert app.sounds._bed is None                      # the next try starts quiet
+        assert app.sounds._bed == "play"
 
 
 def test_online_match_card(app, monkeypatch):  # noqa: F811
@@ -120,4 +120,4 @@ def test_online_match_card(app, monkeypatch):  # noqa: F811
     wait(app, 2.5)
     app.apply_view(dict(v, version=3, next_match="m2"))
     app.update(0.02)
-    assert m.end is None and beds[-1] is None and m.tally["food"] == 0
+    assert m.end is None and beds[-1] == "play" and m.tally["food"] == 0

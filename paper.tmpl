@@ -311,6 +311,23 @@ function show_infobox() {
     <link rel="manifest" href="manifest.webmanifest">
     <meta name="theme-color" content="#eadfc8">
     <script>
+        // the music stops when the app or the tab is put away, and goes on when it is back
+        {
+            const playing = [];
+            let paused = [];
+            for (const name of ["AudioContext", "webkitAudioContext"])
+                if (window[name]) window[name] = class extends window[name] {
+                    constructor(...args) { super(...args); playing.push(this); }
+                };
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden) {
+                    paused = playing.filter((c) => c.state === "running");
+                    paused.forEach((c) => c.suspend());
+                } else {
+                    paused.forEach((c) => c.resume());
+                }
+            });
+        }
         // installable, and playable offline once opened (see SERVICE_WORKER in build.py)
         // (not on "load": pygbag's page never quite finishes loading)
         if ("serviceWorker" in navigator) {

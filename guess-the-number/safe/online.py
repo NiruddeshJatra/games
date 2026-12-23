@@ -456,7 +456,7 @@ class OnlineMixin:
             self.watch = v["next_match"]
             m.id, m.version, m.view, m.finished, m.note = v["next_match"], -1, None, False, ""
             m.shown, m.phase, m.entry, m.end = (1, 0), "live", "", None
-            self.sounds.music(None)
+            self.sounds.music("play")
             self.poll_at = 0.0
             self.turn_needle(100)
             self.sounds.play("clunk")

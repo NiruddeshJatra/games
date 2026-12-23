@@ -1,6 +1,6 @@
-"""The end-of-match music for all four games, written as notes and played by small synths.
+"""The music of all four games, written as notes and played by small synths.
 
-python _tools/end_music.py     -> each game's sounds/music/win.ogg and lose.ogg (22050 Hz mono, seamless loops)
+python _tools/music.py     -> each game's sounds/music/{menu,play,win,lose}.ogg (22050 Hz mono, seamless loops)
 Needs numpy and soundfile, only here: the games just play the files.
 """
 from pathlib import Path
@@ -212,15 +212,117 @@ def snake_lose():
     return s.done(.5, .15)
 
 
+def soft(f, sec):       # the LCD voice with its edge taken off
+    t = t_(max(.08, sec * .9))
+    x = sum(np.sin(2*np.pi*f*k*t)/k**2 for k in (1,3,5) if f*k < 9000)
+    return ends(x*np.exp(-t*3.2), .004, .03)
+
+
+def ttt_menu():
+    s = Loop(84, 16)
+    a = ["C3 G3 E4 G4","A2 G3 C4 E4","F2 F3 A3 C4","G2 F3 B3 D4"]
+    b = ["E3 G3 B3 E4","A2 G3 C4 E4","D3 F3 A3 C4","G2 F3 B3 D4"]
+    c = ["F2 F3 A3 C4","G2 F3 B3 D4","E3 G3 B3 E4","A2 E3 A3 C4"]
+    s.chords(piano, a+b+c+a, "0.21.2.1", .28)
+    s.tune(piano, "E5:1 G5:.5 E5:.5 C5:2  -:1 D5:.5 E5:.5 A4:2  A4:.5 C5:.5 D5:1 C5:2  D5:3 -:1 "
+                  "B4:1 E5:.5 D5:.5 B4:2  C5:1 B4:.5 A4:.5 G4:2  F4:.5 A4:.5 C5:1 E5:1 D5:1  B4:3 -:1 "
+                  "A4:1 C5:1 F5:1.5 E5:.5  D5:2 B4:1 G4:1  G4:1 B4:1 E5:1.5 D5:.5  C5:3 -:1 "
+                  "E5:1 G5:.5 E5:.5 C5:2  -:1 D5:.5 E5:.5 A4:2  A4:.5 C5:.5 E5:1 D5:1 B4:1  C5:3 -:1", .42)
+    s.hits({"x":CHALK}, "..x...x.", .09)
+    return s.done(1.2,.4)
+
+
+def ttt_play():
+    s = Loop(72, 14)
+    c = ["C3 G3 E4","A2 E3 C4","F2 C3 A3","G2 D3 B3","E3 B3 G4","A2 E3 C4","D3 A3 F4","G2 D3 B3","F2 C3 A3","E3 B3 G4","A2 E3 C4","D3 A3 F4","G2 D3 B3","G2 F3 B3"]
+    s.chords(piano, c, "0..1..2.", .3)
+    s.tune(piano, "-:4 -:2 E5:1 C5:1  -:4 -:2 D5:2  -:4 -:2 C5:1 B4:1  -:4 D5:1 B4:1 -:2  -:4 -:2 G4:1 B4:1  C5:2 -:2 -:4 D5:2 -:2 -:4", .26)
+    return s.done(1.8,.6)
+
+
+def dots_menu():
+    s = Loop(96, 16)
+    a = ["G2 G3 B3 D4","E3 G3 B3 E4","C3 G3 C4 E4","D3 F#3 A3 D4"]
+    b = ["B2 F#3 B3 D4","E3 G3 B3 E4","A2 G3 C4 E4","D3 F#3 A3 C4"]
+    c = ["C3 G3 C4 E4","D3 F#3 A3 D4","B2 F#3 B3 D4","E3 G3 B3 E4"]
+    s.chords(kalimba, a+b+c+a, "0.2.1.3.", .36)
+    s.tune(kalimba, "D5:.5 B4:.5 D5:1 G5:2  F#5:.5 G5:.5 E5:1 B4:2  C5:.5 E5:.5 G5:1 E5:2  D5:3 -:1 "
+                    "D5:.5 F#5:.5 B5:1 A5:2  G5:.5 F#5:.5 E5:1 B4:2  C5:1 E5:1 A5:1.5 G5:.5  F#5:3 -:1 "
+                    "E5:1 G5:1 C5:2  D5:1 F#5:1 A4:2  B4:1 D5:1 F#5:1 D5:1  E5:3 -:1 "
+                    "D5:.5 B4:.5 D5:1 G5:2  F#5:.5 G5:.5 E5:1 B4:2  C5:.5 E5:.5 D5:1 C5:1 A4:1  B4:1 A4:1 G4:2", .45)
+    s.hits({"x":PENCIL}, "x...x.x.", .08)
+    return s.done(.9,.3)
+
+
+def dots_play():
+    s = Loop(76, 14)
+    c = ["G2 D3 B3","E3 B3 G4","C3 G3 E4","D3 A3 F#4","B2 F#3 D4","E3 B3 G4","A2 E3 C4","D3 A3 F#4","C3 G3 E4","B2 F#3 D4","E3 B3 G4","A2 E3 C4","D3 A3 F#4","D3 A3 C4"]
+    s.chords(kalimba, c, "0..1.2..", .36)
+    s.tune(kalimba, "-:4 -:2 D5:1 B4:1  -:4 -:2 A4:2  -:4 -:2 E5:1 B4:1  -:4 A4:1 F#4:1 -:2  -:4 -:2 D5:1 F#5:1  E5:2 -:2 -:4 A4:2 -:2 -:4", .3)
+    s.hits({"x":PENCIL}, "x...............", .06)
+    return s.done(1.5,.5)
+
+
+def guess_menu():
+    s = Loop(88, 16)
+    a = ["Bb2 F3 D4","G2 G3 Bb3 D4","Eb3 G3 C4","F3 A3 C4"]
+    b = ["D3 F3 A3","G2 G3 Bb3 D4","C3 G3 Eb4","F3 A3 Eb4"]
+    c = ["Eb3 G3 Bb3","F3 A3 C4","D3 F3 A3","G2 G3 Bb3 D4"]
+    s.pad(brass, a+b+c+a, .17)
+    up = lambda q: [" ".join(n[:-1]+str(int(n[-1])+1) for n in x.split()[-3:]) for x in q]
+    s.chords(celesta, up(a+b+c+a), "0.1.2.1.", .17)
+    s.tune(brass, "F4:1 Bb4:1 D5:2  Bb4:1 A4:1 G4:2  G4:1 C5:1 Eb5:1.5 D5:.5  C5:3 -:1 "
+                  "A4:1 D5:1 F5:2  D5:1 C5:1 Bb4:2  C5:1 Eb5:1 D5:1 C5:1  A4:3 -:1 "
+                  "G4:1 Bb4:1 Eb5:2  C5:1 A4:1 F4:2  F4:1 A4:1 D5:1.5 C5:.5  Bb4:3 -:1 "
+                  "F4:1 Bb4:1 D5:2  Bb4:1 A4:1 G4:2  Eb5:1 D5:1 C5:1 A4:1  Bb4:3 -:1", .26)
+    s.hits({"i":TICK,"o":TOCK}, "i.o.", .12)
+    return s.done(1.4,.4)
+
+
+def guess_play():
+    s = Loop(66, 12)
+    c = ["G2 D3 Bb3","Eb3 Bb3 G4","C3 G3 Eb4","D3 A3 F4","G2 D3 Bb3","Bb2 F3 D4","Eb3 Bb3 G4","D3 A3 F#4","C3 G3 Eb4","G2 D3 Bb3","Eb3 Bb3 G4","D3 A3 F#4"]
+    s.pad(brass, c, .15)
+    s.tune(celesta, "-:4 -:2 Bb4:1 D5:1  -:4 A4:2 -:2  -:4 -:2 F5:1 D5:1  -:4 F#4:1 A4:1 -:2  -:4 -:2 D5:1 Bb4:1  G4:2 -:2 A4:2 -:2", .3)
+    s.hits({"i":TICK,"o":TOCK}, "i.o.", .1)
+    return s.done(1.9,.5)
+
+
+def snake_menu():
+    s = Loop(116, 20)
+    a = ["C3","A2","F2","G2"]; b = ["E3","A2","D3","G2"]; c = ["F2","G2","E3","A2"]
+    s.chords(bleep, a+b+a+c+a, "0..0..0.", .17)
+    A = ("E5:.5 G5:.5 E5:1 C5:2  D5:.5 E5:.5 C5:1 A4:2  A4:.5 C5:.5 F5:1 E5:1 C5:1  D5:3 -:1 ")
+    s.tune(bleep, A + "G5:.5 E5:.5 B4:1 E5:2  C5:.5 E5:.5 A5:1 G5:2  F5:1 D5:1 A4:1 C5:1  B4:3 -:1 " + A +
+                  "A4:.5 C5:.5 F5:1 A5:2  G5:.5 F5:.5 D5:1 B4:2  E5:1 G5:1 B4:1 D5:1  C5:3 -:1 " 
+                  "E5:.5 G5:.5 E5:1 C5:2  D5:.5 E5:.5 C5:1 A4:2  A4:.5 C5:.5 E5:1 D5:1 B4:1  C5:3 -:1", .24)
+    s.hits({"x":BLIP}, "..x...x.", .07)
+    return s.done(.5,.15)
+
+
+def snake_play():
+    s = Loop(104, 16)
+    b = ["A2","A2","F2","G2","A2","C3","D3","E3"]*2
+    s.chords(soft, b, "0.0.0.0.", .3)
+    s.tune(soft, "-:2 A4:.5 C5:.5 E5:1  -:4 -:2 A4:.5 C5:.5 F5:1  D5:1 -:3 -:2 E5:.5 C5:.5 A4:1  -:2 G4:1 C5:1  D5:1 -:1 F5:1 -:1  E5:2 -:2 "
+                 "-:2 E5:.5 D5:.5 C5:1  A4:1 -:3 -:2 F4:.5 A4:.5 C5:1  B4:1 -:3 -:2 A4:.5 C5:.5 E5:1  G5:1 -:1 E5:1 -:1  F5:1 D5:1 A4:1 -:1  B4:1 G#4:1 E4:2", .3)
+    s.hits({"x":BLIP}, "..x.", .05)
+    return s.done(.5,.18)
+
+
 if __name__ == "__main__":
     root = Path(__file__).parent.parent
-    for folder, tag in (("tic-tac-toe/tictactoe", "ttt"), ("dots-and-boxes/dots", "dots"),
-                        ("guess-the-number/safe", "guess"), ("snake/lcd", "snake")):
-        out = root / folder / "sounds" / "music"
-        out.mkdir(exist_ok=True)
-        for end in ("win", "lose"):
-            x = globals()[f"{tag}_{end}"]()
-            with sf.SoundFile(out / f"{end}.ogg", "w", RATE, 1, format="OGG", subtype="VORBIS", compression_level=.6) as f:
-                for i in range(0, len(x), 4096):       # libsndfile can crash on one long write
-                    f.write(x[i:i + 4096])
-            print(folder, end, f"{len(x) / RATE:.1f}s")
+    games = (("tic-tac-toe/tictactoe", "ttt"), ("dots-and-boxes/dots", "dots"),
+             ("guess-the-number/safe", "guess"), ("snake/lcd", "snake"))
+    for pair in (("win", "lose"), ("menu", "play")):
+        rng = np.random.default_rng(7)                 # each pair of loops always comes out the same
+        for folder, tag in games:
+            out = root / folder / "sounds" / "music"
+            out.mkdir(exist_ok=True)
+            for name in pair:
+                x = globals()[f"{tag}_{name}"]() * (.7 if name == "play" else 1)
+                with sf.SoundFile(out / f"{name}.ogg", "w", RATE, 1, format="OGG", subtype="VORBIS",
+                                  compression_level=.6) as f:
+                    for i in range(0, len(x), 4096):   # libsndfile can crash on one long write
+                        f.write(x[i:i + 4096])
+                print(folder, name, f"{len(x) / RATE:.1f}s")

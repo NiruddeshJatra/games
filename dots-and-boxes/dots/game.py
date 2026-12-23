@@ -106,6 +106,7 @@ class App(OnlineMixin, EndCardMixin):
         self.layer = pg.Surface((W, H), pg.SRCALPHA)   # pen drawn during a match
         self.data = store.load()
         self.sounds = Mixer.create(Path(__file__).parent / "sounds", self.data["volumes"], self.data["sound"])
+        self.sounds.music_on = self.data["music"]
         self.hovering = False
         self.rng = random.Random()
         self.ink = Ink()
@@ -163,7 +164,7 @@ class App(OnlineMixin, EndCardMixin):
             self.fields = None
         self.message = ""
         if scene != "play":
-            self.sounds.music(None)
+            self.sounds.music("menu")
         back = Button("back", (300, 680), lambda: self.go("menu"), size=(200, 52), seed=9)
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
@@ -193,8 +194,9 @@ class App(OnlineMixin, EndCardMixin):
                                            size=(380, 86), sub=about, seed=k + 11))
             self.buttons.append(back)
         elif scene == "settings":
-            self.buttons = [Button(self._sound_label(), (300, 280), self.toggle_sound, seed=31),
-                            Button("reset my record", (300, 370), self.reset_record, seed=32), back]
+            self.buttons = [Button(self._sound_label(), (300, 260), self.toggle_sound, seed=31),
+                            Button(self._music_label(), (300, 340), self.toggle_music, seed=33),
+                            Button("reset my record", (300, 420), self.reset_record, seed=32), back]
         elif scene in ("howto", "credits"):
             self.buttons = [back]
         else:
@@ -287,24 +289,32 @@ class App(OnlineMixin, EndCardMixin):
         store.save(self.data)
         self.buttons[0].label = self._sound_label()
 
+    def _music_label(self):
+        return f"music: {'on' if self.data['music'] else 'off'}"
+
+    def toggle_music(self):
+        self.data["music"] = self.sounds.music_on = not self.data["music"]
+        store.save(self.data)
+        self.buttons[1].label = self._music_label()
+
     def reset_record(self):
         if not self.confirm_reset:
             self.confirm_reset = True
-            self.buttons[1].label = "tap again to erase it"
+            self.buttons[2].label = "tap again to erase it"
             return
-        sound = self.data["sound"]
+        sound, music = self.data["sound"], self.data["music"]
         self.data = store.defaults()
-        self.data["sound"] = sound
+        self.data["sound"], self.data["music"] = sound, music
         store.save(self.data)
         self.confirm_reset = False
-        self.buttons[1].label = "record erased"
+        self.buttons[2].label = "record erased"
 
     # ---------------------------------------------------------- a match
 
     def begin_round(self, fast=False):
         m = self.match
         m.end, m.tally, m.round_at = None, {"g": [], "t": 0}, None
-        self.sounds.music(None)
+        self.sounds.music("play")
         m.hl, m.blots, m.early, m.safe_gone, m.armed = set(), {}, False, False, None
         if m.page:
             m.lines, m.boxes = notebook.setup(m.page)
@@ -869,7 +879,7 @@ class App(OnlineMixin, EndCardMixin):
             self.blit_text("settings", 64, (300, 130), kind="title")
             best = self.data["best_streak"]
             if best:
-                self.blit_text(f"best win streak vs computer: {best}", 24, (300, 470), PENCIL)
+                self.blit_text(f"best win streak vs computer: {best}", 24, (300, 500), PENCIL)
         elif scene == "howto":
             self.blit_text("how to play", 64, (300, 100), kind="title")
             for line, y, size in self.howto_lines():

@@ -28,9 +28,11 @@ def test_a_whole_match_ends_with_someone_on_three(app, players):
     app.players = players
     app.start("cpu", "hard")
     m = app.match
-    for _ in range(60000):
+    for _ in range(6000):
         if m.phase == "play":
             type_number(app, logic.bot_guess(m.state, "hard"))
+        elif m.phase == "cracked":
+            app.new_round()
         app.update(1 / 30)
         app.draw()
         if m.phase == "over":
@@ -73,10 +75,9 @@ def test_cracking_starts_a_new_round_with_the_next_starter(app):
     while m.phase != "play":
         app.update(1 / 30)
     type_number(app, 33)
-    for _ in range(200):
+    while m.phase != "cracked":
         app.update(1 / 30)
-        if m.state["round"] == 2 and m.phase == "intro":
-            break
+    app.new_round()
     assert m.state["round"] == 2 and m.state["wins"]["1"] == 1
     assert m.state["starter"] == 2 and m.turn == 2
 

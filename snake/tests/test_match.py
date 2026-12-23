@@ -109,6 +109,7 @@ def test_clearing_a_level_saves_its_stars_and_opens_the_next(app):
     assert app.data["stars"]["1"] >= 1 and store.load()["stars"]["1"] == app.data["stars"]["1"]
     assert app.burst                                # stars fly
     app.draw()
+    app.update(2.1)                                 # the card is up and awake
     app.key(pg.K_RETURN)
     assert app.match.level == 1 and app.match.phase == "count"
 
@@ -126,6 +127,7 @@ def test_a_crash_shakes_flashes_and_the_next_tap_retries_the_level(app):
     assert m.phase == "over" and app.shake and app.flash
     assert "2" not in app.data["stars"] and "3" not in app.data["stars"]
     app.draw()
+    app.update(2.1)                                 # the card is up and awake
     app.key(pg.K_RETURN)
     assert app.match.level == 2 and app.match.run.done is None
 
@@ -135,6 +137,7 @@ def test_clearing_the_last_level_goes_back_to_the_level_grid(app):
     app.match.count = 0
     app.update(0.01)
     _clear(app)
+    app.update(2.1)
     app.key(pg.K_RETURN)
     assert app.scene == "campaign"
 
@@ -179,6 +182,7 @@ def test_practice_wraps_round_and_keeps_the_best_length(app):
     assert m.phase == "over" and app.data["options"]["practice_best"] == 7
     assert store.load()["options"]["practice_best"] == 7
     app.draw()
+    app.update(2.1)                                 # the card is up and awake
     app.key(pg.K_RETURN)
     assert app.match.mode == "practice" and app.match.phase == "count"
 

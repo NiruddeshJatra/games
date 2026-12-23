@@ -6,12 +6,14 @@ from pathlib import Path
 
 import pygame as pg
 
+from engine import roundcard as rc
 from engine.sound import Mixer
 
 from . import logic, look, store, vault
+from .endcard import EndCardMixin, round_entry
 from .look import ACCENT, BRASS, BRASS_DARK, GREEN, H, INK as PEN, PAPER, PENCIL, RED, STEEL, W
 from .online import ONLINE_SCENES, OnlineMixin
-from .ui import COLOR, DIAL, KEYS, OK_KEYS, RADIUS, WEB, Button, Screen, key_at, key_rect, number_at
+from .ui import COLOR, DIAL, KEYS, OK_KEYS, RADIUS, WEB, Button, Screen, key_at, key_rect, number_at, star
 
 LEVELS = [("easy", "Easy", "spins the dial at random"),
           ("medium", "Medium", "splits the range, roughly"),
@@ -61,6 +63,8 @@ class Match:
         self.seat_names = {k: self.cpu_name(k) for k in range(1, players + 1)}
         self.page = self.run = None               # the vault: this lock, and how cracking it is going
         self.clock_left = 0.0                     # the vault: seconds left for this guess
+        self.end = None                           # the round or match card, while one is up
+        self.rounds, self.round_at = [], None     # each cracked safe, for the card; when this one began
 
     def cpu_name(self, seat):
         if seat == 1:
@@ -75,7 +79,7 @@ class Match:
 BACK_LABELS = ("back", "main menu", "leave match")   # these sound like going back
 
 
-class App(OnlineMixin):
+class App(OnlineMixin, EndCardMixin):
     def __init__(self):
         self.screen = Screen()
         self.canvas = pg.Surface((W, H))
@@ -97,6 +101,7 @@ class App(OnlineMixin):
         self.go("menu")
 
     def _make_art(self):
+        self.no_arrow = pg.Surface((1, 1), pg.SRCALPHA)     # the card's buttons have no room for one
         self.arrow = pg.Surface((46, 40), pg.SRCALPHA)
         pg.draw.polygon(self.arrow, ACCENT, [(8, 8), (38, 20), (8, 32)])
         self.pause_icon = pg.Surface((48, 48), pg.SRCALPHA)
@@ -135,6 +140,8 @@ class App(OnlineMixin):
             self.fields.close()
             self.fields = None
         self.message = ""
+        if scene != "play":
+            self.sounds.music(None)
         back = Button("back", (300, 700), lambda: self.go("menu"), size=(200, 52), seed=9)
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
@@ -240,12 +247,16 @@ class App(OnlineMixin):
     def begin_round(self):
         m = self.match
         m.turn = m.state["starter"]
+        m.end, m.round_at = None, None
+        self.sounds.music(None)
         m.entry, m.phase, m.wait_until = "", "intro", self.now + 0.5
         self.turn_needle(100)
         self.sounds.play("clunk")
 
     def next_turn(self):
         m = self.match
+        if m.round_at is None:
+            m.round_at = self.now
         if m.mode == "online":
             m.phase = "live"
         elif m.turn == m.you:
@@ -297,18 +308,22 @@ class App(OnlineMixin):
     def finish_lock(self):
         m = self.match
         m.phase, m.state = "over", dict(m.state, reveal={"secret": m.run["secret"]})
+        best = max((gold for code, gold, _ in m.run["log"] if code), default=0)
+        stats = [("tries", f"{m.run['used']} of {m.page['tries']}"), ("time", rc.clock(self.now - m.round_at)),
+                 ("3 stars in", str(m.page["par"])), ("best guess", f"{best} gold")]
+        lines = [f"the code was {m.run['secret']}"]
         if not m.run["cracked"]:
-            m.banner, m.hint = "out of tries", "tap or press Enter to try this lock again"
+            m.banner = "out of tries"
             self.sounds.play("lose")
+            self.make_card(m.banner, "lose", [("try again", self.next_lock)], stats=stats, lines=lines)
             return
         stars = vault.stars(m.run["used"], m.page)
         better = store.award(self.data, VAULT_ORDER[m.level], stars)
         store.save(self.data)
         m.banner = "cracked it!"
         last = m.level + 1 == len(vault.LEVELS)
-        m.hint = (f"{m.run['used']} tries, {stars} star{'s' if stars > 1 else ''}"
-                  f"{' - a new best' if better else ''}. "
-                  + ("the vault is open!" if last else "tap for the next lock"))
+        self.make_card(m.banner, "win", [("done" if last else "next lock", self.next_lock)], stars=stars, stats=stats,
+                       lines=lines + (["the vault is open!"] if last else ["a new best"] if better else []))
         self.sounds.play("win")
         self.shake = 0.25
 
@@ -358,12 +373,15 @@ class App(OnlineMixin):
         seat, guess, out = m.pending
         m.pending = None
         m.state = out["state"]
+        if out["result"] or out["newround"]:
+            m.rounds.append(round_entry(m.state["reveal"]["log"], self.now - m.round_at))
         if out["result"]:
             self.finish_match(out["result"])
         elif out["newround"]:
             self.sounds.play("win" if seat == m.you else "lose")
             self.shake = 0.2
-            m.phase, m.wait_until = "cracked", self.now + 2.2
+            m.phase = "cracked"
+            self.round_card(seat, guess, m.rounds, self.new_round)
         else:
             self.sounds.play("clunk")
             m.turn = m.turn % m.players + 1
@@ -389,6 +407,10 @@ class App(OnlineMixin):
         if store.record(self.data, m.level, outcome) and self.data["streak"] >= 2:
             m.hint = f"new best: {self.data['streak']} wins in a row!"
         store.save(self.data)
+        gold = self.crack_gold(m.rounds[-1]) or m.hint
+        self.match_card("win" if winner == m.you else "lose", winner, m.rounds,
+                        [("new match", lambda: self.start("cpu", m.level, m.players)), ("menu", self.quit_match)],
+                        gold=gold, lines=[f"the last safe opened on {m.state['reveal']['secret']}"])
 
     def press_button(self, button):
         if button.action == self.toggle_sound:
@@ -410,14 +432,14 @@ class App(OnlineMixin):
             return
         self.now += dt                       # an online match goes on while paused: the clock is real
         self.update_needle()
+        if m.end:
+            m.end.update(dt)
         if online:
             self.update_online_match()
         elif m.phase == "intro" and self.now >= m.wait_until:
             self.next_turn()
         elif m.phase == "anim" and self.now >= m.wait_until:
             self.after_place()
-        elif m.phase == "cracked" and self.now >= m.wait_until:
-            self.new_round()
         elif m.phase == "play" and m.clock_left:
             m.clock_left = max(0.0, m.clock_left - dt)
             if not m.clock_left:                           # out of time: the try is spent
@@ -444,8 +466,7 @@ class App(OnlineMixin):
         if self.scene == "play":
             if self.paused:
                 return self.pause_buttons
-            m = self.match
-            return self.over_buttons if m and m.mode == "online" and m.phase == "over" else []
+            return self.card_buttons()
         return self.buttons
 
     def handle(self, event):
@@ -520,7 +541,8 @@ class App(OnlineMixin):
             self.fields.focus = None
         for button in self.active_buttons():
             if button.rect.collidepoint(pos):
-                self.press_button(button)
+                if not self.card_blocks():
+                    self.press_button(button)
                 return
         if self.scene != "play" or self.paused:
             return
@@ -536,10 +558,6 @@ class App(OnlineMixin):
                 m.entry = str(number)
                 self.turn_needle(number)
                 self.sounds.play("tick")
-        elif m.phase == "over" and m.mode == "vault":
-            self.next_lock()
-        elif m.phase == "over" and m.mode != "online":
-            self.start("cpu", m.level, m.players)
 
     def key(self, key):
         buttons = self.active_buttons()
@@ -550,6 +568,8 @@ class App(OnlineMixin):
             elif key in (pg.K_DOWN, pg.K_RIGHT, pg.K_TAB):
                 self.focus = (self.focus + 1) % len(buttons)
                 self.sounds.play("hover")
+            elif key in OK_KEYS and self.card_blocks():
+                pass
             elif key in OK_KEYS:
                 self.press_button(buttons[min(self.focus, len(buttons) - 1)])
             elif key == pg.K_ESCAPE:
@@ -569,10 +589,6 @@ class App(OnlineMixin):
         digits.update({getattr(pg, f"K_KP{d}"): str(d) for d in range(10)})
         if key in (pg.K_ESCAPE, pg.K_p):
             self.paused, self.focus = True, 0
-        elif m.phase == "over" and key in OK_KEYS and m.mode == "vault":
-            self.next_lock()
-        elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
-            self.start("cpu", m.level, m.players)
         elif key in digits:
             self.press(digits[key])
         elif key == pg.K_BACKSPACE:
@@ -604,7 +620,8 @@ class App(OnlineMixin):
         else:
             self.draw_page()
         for k, button in enumerate(self.active_buttons()):
-            button.draw(c, k == self.focus, self.arrow)
+            button.draw(c, k == self.focus, self.no_arrow if self.end_card() else self.arrow)
+        self.veil_buttons()
         shake = (0, 0)
         if self.shake:
             shake = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
@@ -689,12 +706,13 @@ class App(OnlineMixin):
             self.draw_code_log()
         else:
             self.draw_dial()
-        if m.phase != "over":
+        if m.phase != "over" and not (m.end and m.end.visible):
             self.draw_keypad()
         if m.mode == "online":
             self.draw_online_footer()
         else:
             self.draw_footer()
+        self.draw_end_card()
         if self.paused:
             self.canvas.blit(self.dim, (0, 0))
             self.blit_text("paused", 64, (300, 230), kind="title")
@@ -830,15 +848,11 @@ class App(OnlineMixin):
 
     def draw_footer(self):
         m = self.match
+        if m.end and m.end.visible:
+            return
         if m.phase == "over":
             won = m.run["cracked"] if m.page else m.banner.startswith("you")
             self.blit_text(m.banner, 40, (300, 600), ACCENT if won else RED, "title")
-            if m.page:
-                self.blit_text(f"the code was {m.state['reveal']['secret']}", 24, (300, 646), PENCIL)
-            elif m.state.get("reveal"):
-                self.blit_text(f"the last safe opened on {m.state['reveal']['secret']}", 24, (300, 646), PENCIL)
-            self.blit_text(m.hint or "tap or press Enter for a new match", 22, (300, 690),
-                           ACCENT if m.hint else PENCIL)
         else:
             self.draw_status()
 
@@ -860,13 +874,6 @@ class App(OnlineMixin):
         elif m.phase == "cpu":
             self.blit_text(f"{m.seat_names[m.turn]} is listening" + "." * (int(self.now * 3) % 4), 24,
                            (300, y), m.colour(m.turn))
-
-
-def star(surf, center, radius, color, filled=True):
-    x, y = center
-    pts = [(x + math.sin(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45),
-            y - math.cos(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45)) for k in range(10)]
-    pg.draw.polygon(surf, color, pts, 0 if filled else 2)
 
 
 async def main():

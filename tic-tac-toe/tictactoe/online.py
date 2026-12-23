@@ -810,18 +810,15 @@ class OnlineMixin:
             self.ink.add(tally_stroke("L" if who == "me" else "R", m.score[who] - 1, m.colors[mark], self.rng),
                          self.now + 0.2, 0.09)
         them = next((p for p in v["players"] if p["seat"] == m.them_seat), None) if m.players == 2 else None
-        items = [("rematch", self.rematch), ("new game", self.new_opponent), ("menu", self.quit_match)]
-        if them and not them["bot"] and winner == m.them_seat:      # lost to a person: offer revenge
-            items.insert(1, ("revenge", self.revenge))
+        items = self.match_items(bool(them) and not them["bot"] and winner == m.them_seat)
         rounds = v["state"].get("rounds") or []
         seats = sorted(m.seat_names, key=lambda s: s != m.you)
         m.winners = [r["w"] for r in rounds]
-        lines = [f"{m.reason}  ·  {m.hint}" if m.reason else m.hint] + (
-            m.cheers if len(m.cheers) <= 3 else m.cheers[:2] + [f"and {len(m.cheers) - 2} more"])
         card = self.make_card(m.banner, {"me": "win", "them": "lose", "draw": "draw"}[who], items,
                               score=[wins.get(str(s), 0) for s in seats] if any(wins.values()) else None,
                               pips=[m.colors[v["state"]["marks"][str(w)]] if w else DIM for w in m.winners],
-                              stats=self.card_stats(rounds, m.you, winner), xp=m.me.get("xp_gain"), lines=lines)
+                              stats=self.card_stats(rounds, m.you, winner), xp=m.me.get("xp_gain"),
+                              lines=rc.match_lines(m.reason, m.hint, m.cheers))
         self.over_buttons = card.buttons
         self.sounds.music("win" if who == "me" else "lose")
 

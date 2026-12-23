@@ -287,7 +287,7 @@ def test_end_screen_reveals_secrets_and_the_series(app, sent):
     m = app.match
     assert m.phase == "over" and m.banner == "you win!"
     assert m.cards["red"] == ["T", "L"] and m.blots["red"] == 5
-    assert "series 2-1" in m.hint
+    assert m.end.score == [2, 1]
 
 
 def test_teams_banner(app, sent):

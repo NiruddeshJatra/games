@@ -9,9 +9,11 @@ import pygame as pg
 from engine.sound import Mixer
 
 from . import boards, logic, notebook, paper, store
+from .endcard import EndCardMixin
 from .online import ONLINE_SCENES, OnlineMixin
 from .paper import ACCENT, H, INK as PEN, PAPER, PENCIL, RED, W
-from .ui import BOARD, INK, OK_KEYS, WEB, Button, Ink, Screen, box_rect, dot_pos, edge_at, edge_ends, gap
+from .ui import (BOARD, INK, OK_KEYS, WEB, Button, Ink, Screen, box_rect, dot_pos, edge_at, edge_ends, gap,
+                 star)
 
 LEVELS = [("easy", "Easy", "makes plenty of mistakes"),
           ("medium", "Medium", "never hands you a box early"),
@@ -75,6 +77,8 @@ class Match:
         self.cut = self.early = self.safe_gone = self.hit = False
         self.armed = None                         # the ink tool picked up, waiting for its line or box
         self.callout, self.callout_until = "", 0.0
+        self.end = None                           # the round or match card, while one is up
+        self.tally, self.round_at = {"g": [], "t": 0}, None   # this round's scoring moves, for the card
 
     def name(self, mark):
         if self.mode in ("cpu", "notebook"):
@@ -94,7 +98,7 @@ class Match:
 BACK_LABELS = ("back", "main menu", "leave match")   # these sound like going back
 
 
-class App(OnlineMixin):
+class App(OnlineMixin, EndCardMixin):
     def __init__(self):
         self.screen = Screen()
         self.canvas = pg.Surface((W, H))
@@ -134,6 +138,7 @@ class App(OnlineMixin):
         self.menu_art = paper.drawn(art, (W, H))
         for x, y in ((70, 52), (110, 52), (70, 92), (110, 92), (490, 52), (530, 52), (490, 92), (530, 92)):
             pg.draw.circle(self.menu_art, PEN, (x, y), 5)
+        self.no_arrow = pg.Surface((1, 1), pg.SRCALPHA)     # the card's buttons have no room for one
         self.glyph = {}                           # a coloured-in box per colour, for the name chips
         self.dots = {}                            # the board's dots, per board size
         for n in logic.SIZES.values():
@@ -157,6 +162,8 @@ class App(OnlineMixin):
             self.fields.close()
             self.fields = None
         self.message = ""
+        if scene != "play":
+            self.sounds.music(None)
         back = Button("back", (300, 680), lambda: self.go("menu"), size=(200, 52), seed=9)
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
@@ -296,6 +303,8 @@ class App(OnlineMixin):
 
     def begin_round(self, fast=False):
         m = self.match
+        m.end, m.tally, m.round_at = None, {"g": [], "t": 0}, None
+        self.sounds.music(None)
         m.hl, m.blots, m.early, m.safe_gone, m.armed = set(), {}, False, False, None
         if m.page:
             m.lines, m.boxes = notebook.setup(m.page)
@@ -336,6 +345,8 @@ class App(OnlineMixin):
 
     def next_turn(self):
         m = self.match
+        if m.round_at is None:
+            m.round_at = self.now
         if m.mode == "online":
             m.phase = "live"
         elif m.board == "blots" and m.marks[0] not in m.blots:
@@ -373,6 +384,10 @@ class App(OnlineMixin):
         for b in was_open:
             if m.boxes[b] == m.turn and b in m.blots.values():   # a blotted box: closed, but nobody's
                 m.boxes[b], m.got, m.hit = boards.BLOT, m.got - 1, True
+        if m.got:
+            m.tally["g"].append([m.turn, m.got, m.tally["t"]])
+        else:
+            m.tally["t"] += 1
         if m.hit:
             self.call("blot! no point")
         self.check_cards(m.turn)
@@ -565,6 +580,24 @@ class App(OnlineMixin):
             if store.record(self.data, m.level, outcome) and self.data["streak"] >= 2:
                 m.hint = f"new best: {self.data['streak']} wins in a row!"
             store.save(self.data)
+        self.show_round_card()
+
+    def show_round_card(self):
+        m = self.match
+        me, winner = m.marks[0], None if m.result == "draw" else m.result
+        tone = "win" if m.cleared or (winner == me and not m.page) else "draw" if not winner else "lose"
+        took = {"g": m.tally["g"], "s": self.now - (self.now if m.round_at is None else m.round_at)}
+        gold = self.chain_gold(took["g"], {me}) or ("" if m.page or not m.hint.startswith("new best") else m.hint)
+        kw = {"stats": self.card_stats([took], {me}, winner, m.misere), "gold": gold,
+              "lines": [m.hint] if m.hint and m.hint != gold else []}
+        if m.page:
+            last = m.level + 1 == len(notebook.LEVELS)
+            label = "try again" if not m.cleared else "done" if last else "next page"
+            kw.update({"stars": m.stars} if m.cleared else {"score": [m.taken["blue"], m.taken["red"]]})
+        else:
+            label = "next round"
+            kw.update(score=[m.score[k] for k in m.marks], gained=m.marks.index(winner) if winner else None)
+        self.make_card(m.banner, tone, [(label, self.next_round)], **kw)
 
     def finish_page(self):
         """One round is a page: more points than the computer clears it and earns stars."""
@@ -573,15 +606,13 @@ class App(OnlineMixin):
         stars = notebook.stars(mine, theirs, m.page)
         if not stars:
             m.banner = "the computer wins" if theirs > mine else "a tie"
-            m.hint = "tap or press Enter to try the page again"
             return
-        m.cleared = True
+        m.cleared, m.stars = True, stars
         better = store.award(self.data, NOTEBOOK_ORDER[m.level], stars)
         store.save(self.data)
         m.banner = "page cleared!"
         last = m.level + 1 == len(notebook.LEVELS)
-        m.hint = (f"{stars} star{'s' if stars > 1 else ''}{' - a new best' if better else ''}. "
-                  + ("you filled the notebook!" if last else "tap for the next page"))
+        m.hint = "you filled the notebook!" if last else "a new best" if better else ""
 
     def next_round(self):
         m = self.match
@@ -596,7 +627,7 @@ class App(OnlineMixin):
             return
         m.starter = m.next_mark(m.starter)
         m.round += 1
-        m.phase, m.erase_at = "erase", self.now
+        m.phase, m.erase_at, m.end = "erase", self.now, None
         self.sounds.play("erase")
 
     def update_erase(self):
@@ -643,6 +674,8 @@ class App(OnlineMixin):
             return
         self.now += dt                       # an online match goes on while paused: the clock is real
         self.ink.update(self.layer, self.now)
+        if m.end:
+            m.end.update(dt)
         if online and m.phase != "intro" and m.phase != "erase":
             self.update_online_match()
         elif m.phase == "intro" and self.now >= m.wait_until:
@@ -666,8 +699,7 @@ class App(OnlineMixin):
         if self.scene == "play":
             if self.paused:
                 return self.pause_buttons
-            m = self.match
-            return self.over_buttons if m and m.mode == "online" and m.phase == "over" else []
+            return self.card_buttons()
         return self.buttons
 
     def handle(self, event):
@@ -706,7 +738,8 @@ class App(OnlineMixin):
             self.fields.focus = None
         for button in self.active_buttons():
             if button.rect.collidepoint(pos):
-                self.press(button)
+                if not self.card_blocks():
+                    self.press(button)
                 return
         if self.scene != "play" or self.paused:
             return
@@ -732,8 +765,6 @@ class App(OnlineMixin):
             e = edge_at(pos, m.n)
             if e is not None and not m.lines[e]:
                 self.place(e)
-        elif m.phase == "over" and m.mode != "online":
-            self.next_round()
 
     def step_cursor(self, dx, dy):
         """Move the keyboard cursor to the nearest line in that direction."""
@@ -761,6 +792,8 @@ class App(OnlineMixin):
             elif key in (pg.K_DOWN, pg.K_RIGHT, pg.K_TAB):
                 self.focus = (self.focus + 1) % len(buttons)
                 self.sounds.play("hover")
+            elif key in OK_KEYS and self.card_blocks():
+                pass
             elif key in OK_KEYS:
                 self.press(buttons[min(self.focus, len(buttons) - 1)])
             elif key == pg.K_ESCAPE:
@@ -783,8 +816,6 @@ class App(OnlineMixin):
             self.arm("eraser" if key == pg.K_e else "highlight")
         elif key in (pg.K_ESCAPE, pg.K_p):
             self.paused, self.focus = True, 0
-        elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
-            self.next_round()
         elif m.phase == "play":
             moves = {pg.K_LEFT: (-1, 0), pg.K_RIGHT: (1, 0), pg.K_UP: (0, -1), pg.K_DOWN: (0, 1)}
             if key in moves:
@@ -809,7 +840,8 @@ class App(OnlineMixin):
         else:
             self.draw_page()
         for k, button in enumerate(self.active_buttons()):
-            button.draw(c, k == self.focus, self.arrow)
+            button.draw(c, k == self.focus, self.no_arrow if self.end_card() else self.arrow)
+        self.veil_buttons()
         shake = (0, 0)
         if self.shake:
             shake = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
@@ -903,6 +935,7 @@ class App(OnlineMixin):
         else:
             self.draw_footer()
         self.draw_extras()
+        self.draw_end_card()
         if self.card:
             self.draw_card()
         if self.paused:
@@ -934,9 +967,9 @@ class App(OnlineMixin):
             self.blit_text(f"draws {m.score['draw']}", 22, (520, 50), PENCIL)
 
     def online_over_screen(self):
-        """The online end screen: its buttons take the row where the "?" sits."""
+        """The match card's buttons may take the row where the "?" sits."""
         m = self.match
-        return m.mode == "online" and m.phase == "over"
+        return m.mode == "online" and m.phase == "over" or bool(m.end and m.end.visible)
 
     def pen(self, mark):
         """The colour an ink draws in: its own, or its player's look online."""
@@ -986,13 +1019,13 @@ class App(OnlineMixin):
 
     def draw_footer(self):
         m = self.match
+        if m.end and m.end.visible:
+            return
         if m.phase == "over":
             who = m.result
             me = m.marks[0]
             color = PENCIL if who == "draw" else RED if (m.mode == "cpu" and who != me) else self.pen(who)
             self.blit_text(m.banner, 54, (300, 690), color, "title")
-            self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 736),
-                           ACCENT if m.hint else PENCIL)
         else:
             line = self.footer_line()
             if line:
@@ -1078,13 +1111,6 @@ class App(OnlineMixin):
         for k, line in enumerate(lines):
             self.blit_text(line, 23, (300, 400 + k * 30), PEN)
         self.blit_text("tap to go on", 20, (300, 482), PENCIL)
-
-
-def star(surf, center, radius, color, filled=True):
-    x, y = center
-    pts = [(x + math.sin(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45),
-            y - math.cos(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45)) for k in range(10)]
-    pg.draw.polygon(surf, color, pts, 0 if filled else 2)
 
 
 async def main():

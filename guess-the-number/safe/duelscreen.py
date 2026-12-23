@@ -449,13 +449,13 @@ class DuelMixin:
             return
         self.draw_duel_header()
         me, them = str(m.you), str(duel.other(m.you))
-        self.blit_text("your tries", 18, (154, 180), PENCIL)
-        self.blit_text("on your safe", 18, (446, 180), PENCIL)
-        pg.draw.line(self.canvas, look.mix(STEEL, PAPER, 0.2), (300, 178), (300, 372), 2)
         if b["phase"] == "hide":
             self.blit_text("hide a code of your own", 26, (300, 262), INK, "title")
             self.blit_text("four different digits, not starting with 0", 20, (300, 296), PENCIL)
         else:
+            self.blit_text("your tries", 18, (154, 180), PENCIL)
+            self.blit_text("on your safe", 18, (446, 180), PENCIL)
+            pg.draw.line(self.canvas, look.mix(STEEL, PAPER, 0.2), (300, 178), (300, 372), 2)
             for i, t in enumerate(b["tries"][me]):
                 told = m.own["answers"].get(str(i))
                 self.draw_try("mine", i, t, told)
@@ -481,12 +481,18 @@ class DuelMixin:
         self.draw_chips(chips, None)
         self.canvas.blit(self.pause_icon, (276, 26))
         self.blit_text(f"round {b['round']}", 22, (70, 50), PENCIL)
-        left = m.clock_left if not v else m.deadline - self.now if m.deadline is not None else None
+        left = self.duel_seconds()
         if left is not None and m.phase in ("play", "live") and b["phase"] in ("hide", "play"):
-            left = max(0, math.ceil(left))
             self.blit_text(f"0:{left:02d}", 28, (530, 50), RED if left <= 7 and m.phase == "play" else PENCIL)
         if self.poll_fails >= 3 and v:
             self.blit_text("reconnecting...", 20, (90, 80), RED)
+
+    def duel_seconds(self):
+        """Seconds left to show; the server allows 2 more than it says."""
+        m = self.match
+        left = m.clock_left if m.mode != "online" else m.deadline - self.now if m.deadline is not None else None
+        most = duel.HIDE_TIME if m.board["phase"] == "hide" else duel.TURN_TIME
+        return None if left is None else min(most, max(0, math.ceil(left)))
 
     def draw_try(self, side, i, t, told):
         """One move: a guess with its gold and silver, or a question with its answer."""
@@ -607,12 +613,12 @@ class DuelMixin:
             return
         if m.note:
             self.blit_text(m.note, 22, (300, y), RED)
-        elif self.now < m.flash_until and m.flash:
-            self.blit_text(m.flash, 24, (300, y), m.flash_color, "title")
         elif m.pick == "liar":
             self.blit_text("tap the hint you don't believe", 22, (300, y), ACCENT)
         elif m.pick == "move":
             self.blit_text("your new code: it must fit all they were told", 22, (300, y), ACCENT)
+        elif self.now < m.flash_until and m.flash:
+            self.blit_text(m.flash, 24, (300, y), m.flash_color, "title")
         elif m.phase == "play":
             self.blit_text("type your code, then OK" if b["phase"] == "hide" else "guess their code, or ask", 22,
                            (300, y), m.colour(m.you))

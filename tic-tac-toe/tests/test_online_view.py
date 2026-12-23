@@ -256,5 +256,5 @@ def test_series_score_in_the_result(app):
     app.apply_view(view(seats=2, you=1, version=2, status="over", winner=1, reason="normal",
                         wins={"1": 3, "2": 1}))
     app.online_over()
-    assert app.match.reason == "rounds 3-1"
+    assert app.match.end.score == [3, 1]
     app.draw()

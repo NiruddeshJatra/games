@@ -6,7 +6,10 @@ Browser: the page's localStorage (pygbag lets Python reach it).
 from engine import store as _store
 from engine.store import OUTCOMES, WEB, award, record, unlocked  # noqa: F401  (part of this module's interface)
 
-from .logic import LEVELS
+from .duelbot import CHARACTERS
+from .logic import LEVELS as CLASSIC
+
+LEVELS = [*CHARACTERS, *CLASSIC]              # everyone a record is kept against
 
 KEY = "niruddeshjatra.guess"
 

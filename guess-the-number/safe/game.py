@@ -10,6 +10,7 @@ from engine import roundcard as rc
 from engine.sound import Mixer
 
 from . import logic, look, store, vault
+from .duelscreen import CHARACTERS, DuelMixin
 from .endcard import EndCardMixin, round_entry
 from .look import ACCENT, BRASS, BRASS_DARK, GREEN, H, INK as PEN, PAPER, PENCIL, RED, STEEL, W
 from .online import ONLINE_SCENES, OnlineMixin
@@ -48,7 +49,7 @@ START_TAP = 1.0
 
 class Match:
     def __init__(self, mode, level, players=2):
-        self.mode, self.level, self.players = mode, level, players   # mode: "cpu" or "online"
+        self.mode, self.level, self.players = mode, level, players   # mode: "cpu", "duel" or "online"
         self.state = logic.new_state(players)
         self.secret = None
         self.you = 1
@@ -61,6 +62,7 @@ class Match:
         self.pending = None                      # a computer match: the move being shown
         self.banner, self.hint, self.note = "", "", ""
         self.seat_names = {k: self.cpu_name(k) for k in range(1, players + 1)}
+        self.duel = False                         # a Safecracker Duel, whoever it is against
         self.page = self.run = None               # the vault: this lock, and how cracking it is going
         self.clock_left = 0.0                     # the vault: seconds left for this guess
         self.end = None                           # the round or match card, while one is up
@@ -79,7 +81,7 @@ class Match:
 BACK_LABELS = ("back", "main menu", "leave match")   # these sound like going back
 
 
-class App(OnlineMixin, EndCardMixin):
+class App(OnlineMixin, DuelMixin, EndCardMixin):
     def __init__(self):
         self.screen = Screen()
         self.canvas = pg.Surface((W, H))
@@ -161,6 +163,16 @@ class App(OnlineMixin, EndCardMixin):
                                    sub=level["name"], seed=60 + k) for k, level in enumerate(vault.LEVELS)]
             self.buttons.append(back)
         elif scene == "levels":
+            self.buttons = []
+            for k, (who, label, about) in enumerate(CHARACTERS):
+                row = self.data["record"][who]
+                if any(row.values()):
+                    about += f"  ·  {row['win']}-{row['draw']}-{row['loss']}"
+                self.buttons.append(Button(label, (300, 268 + k * 98), lambda w=who: self.start("duel", w),
+                                           size=(400, 82), sub=about, seed=k + 14))
+            self.buttons += [Button("classic: 1 to 100", (300, 580), lambda: self.go("classic"), size=(300, 50), seed=17),
+                             back]
+        elif scene == "classic":
             self.buttons = []                      # vs computer is always one-on-one
             for k, (level, label, about) in enumerate(LEVELS):
                 row = self.data["record"][level]
@@ -193,7 +205,7 @@ class App(OnlineMixin, EndCardMixin):
                        seed=150 + k, on=k == self.players) for k in (2, 3, 4)]
 
     def start(self, mode, level=None, players=None):
-        count = 2 if mode == "cpu" else 1 if mode == "vault" else players or self.players  # vs computer: one-on-one
+        count = 2 if mode in ("cpu", "duel") else 1 if mode == "vault" else players or self.players  # vs computer: one-on-one
         self.match = Match(mode, level, count)
         self.paused, self.confirm_leave = False, False
         if mode == "online":
@@ -210,7 +222,7 @@ class App(OnlineMixin, EndCardMixin):
             m.page = vault.LEVELS[level]
             m.run = vault.new_run(m.page, self.rng)
         self.go("play")
-        self.begin_round()
+        self.begin_duel() if mode == "duel" else self.begin_round()
 
     def quit_match(self):
         self.paused, self.match, self.watch = False, None, None
@@ -435,7 +447,9 @@ class App(OnlineMixin, EndCardMixin):
         if m.end:
             m.end.update(dt)
         if online:
-            self.update_online_match()
+            self.update_duel_online() if m.duel else self.update_online_match()
+        elif m.duel:
+            self.update_duel(dt)
         elif m.phase == "intro" and self.now >= m.wait_until:
             self.next_turn()
         elif m.phase == "anim" and self.now >= m.wait_until:
@@ -466,7 +480,7 @@ class App(OnlineMixin, EndCardMixin):
         if self.scene == "play":
             if self.paused:
                 return self.pause_buttons
-            return self.card_buttons()
+            return self.duel_menu() or self.card_buttons()
         return self.buttons
 
     def handle(self, event):
@@ -504,6 +518,9 @@ class App(OnlineMixin, EndCardMixin):
         self.key_down, self.key_down_until = label, self.now + 0.12
         self.sounds.play("tick")
         m.note = ""
+        if m.duel:
+            self.duel_press(label)
+            return
         if m.mode == "vault":
             if label == "ok":
                 self.submit()
@@ -527,7 +544,7 @@ class App(OnlineMixin, EndCardMixin):
 
     def nudge(self, step):
         m = self.match
-        if m.phase != "play" or m.mode == "vault":
+        if m.phase != "play" or m.mode == "vault" or m.duel:
             return
         lo, hi = m.state["lo"], m.state["hi"]
         now = int(m.entry) if m.entry else (lo + hi) // 2 - step
@@ -549,6 +566,8 @@ class App(OnlineMixin, EndCardMixin):
         m = self.match
         if math.dist(pos, (300, 50)) < 28:
             self.paused, self.focus = True, 0
+        elif m.duel:
+            self.duel_click(pos)
         elif m.phase == "play":
             label = key_at(pos)
             number = None if m.mode == "vault" else number_at(pos)
@@ -584,7 +603,6 @@ class App(OnlineMixin, EndCardMixin):
             return
         if self.scene != "play":
             return
-        m = self.match
         digits = {getattr(pg, f"K_{d}"): str(d) for d in range(10)}
         digits.update({getattr(pg, f"K_KP{d}"): str(d) for d in range(10)})
         if key in (pg.K_ESCAPE, pg.K_p):
@@ -644,7 +662,11 @@ class App(OnlineMixin, EndCardMixin):
                            RED if self.message else PENCIL)
             self.draw_lock_marks()
         elif scene == "levels":
-            self.blit_text("pick your opponent", 48, (300, 110), kind="title")
+            self.blit_text("Safecracker Duel", 48, (300, 90), kind="title")
+            self.blit_text("hide a code, crack theirs first", 24, (300, 140), PENCIL)
+            self.blit_text("pick your opponent", 22, (300, 196), PENCIL)
+        elif scene == "classic":
+            self.blit_text("classic: 1 to 100", 48, (300, 110), kind="title")
             self.blit_text("one computer cracks against you", 22, (300, 252), PENCIL)
         elif scene == "settings":
             self.blit_text("settings", 56, (300, 130), kind="title")
@@ -698,6 +720,24 @@ class App(OnlineMixin, EndCardMixin):
 
     def draw_match(self):
         m = self.match
+        if m.duel:
+            self.draw_duel()
+        else:
+            self.draw_number_match()
+        if m.mode == "online":
+            self.draw_online_footer()
+        elif not m.duel:
+            self.draw_footer()
+        self.draw_end_card()
+        if self.paused:
+            self.canvas.blit(self.dim, (0, 0))
+            self.blit_text("paused", 64, (300, 230), kind="title")
+            if m.mode == "online":
+                self.blit_text("the clock keeps running", 24, (300, 290), PENCIL)
+
+    def draw_number_match(self):
+        """The vault and the classic game: header, dial or log, keypad."""
+        m = self.match
         if m.mode == "online":
             self.draw_online_header()
         else:
@@ -708,16 +748,6 @@ class App(OnlineMixin, EndCardMixin):
             self.draw_dial()
         if m.phase != "over" and not (m.end and m.end.visible):
             self.draw_keypad()
-        if m.mode == "online":
-            self.draw_online_footer()
-        else:
-            self.draw_footer()
-        self.draw_end_card()
-        if self.paused:
-            self.canvas.blit(self.dim, (0, 0))
-            self.blit_text("paused", 64, (300, 230), kind="title")
-            if m.mode == "online":
-                self.blit_text("the clock keeps running", 24, (300, 290), PENCIL)
 
     def draw_dial(self):
         c, m = self.canvas, self.match

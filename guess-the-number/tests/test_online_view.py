@@ -82,3 +82,13 @@ def test_the_match_ends_with_a_banner(app):
     app.apply_view(view(status="over", turn=None, state=st, winner=1, version=2))
     settle(app, 3.0)
     assert app.match.phase == "over" and app.match.banner == "you win!"
+
+
+def test_a_missed_turn_says_so(app):
+    app.start_online(view(turn=2))
+    settle(app)
+    st = logic.new_state(2)
+    st["miss"] = {"2": 1}
+    app.apply_view(view(turn=1, state=st, version=2))
+    settle(app, 0.2)
+    assert app.match.flash == "p2 ran out of time: turn skipped" and app.match.phase == "play"

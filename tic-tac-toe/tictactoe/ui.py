@@ -187,3 +187,10 @@ class Screen:
 
     def to_canvas(self, pos):
         return (int((pos[0] - self.offset[0]) / self.scale), int((pos[1] - self.offset[1]) / self.scale))
+
+
+def star(surf, center, radius, color, filled=True):
+    x, y = center
+    pts = [(x + math.sin(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45),
+            y - math.cos(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45)) for k in range(10)]
+    pg.draw.polygon(surf, color, pts, 0 if filled else 2)

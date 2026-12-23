@@ -11,6 +11,7 @@ import random
 import pygame as pg
 
 from engine import net, progress
+from engine import roundcard as rc
 
 from . import chalk, modes, school, store
 from .chalk import CHALK, DIM, PINK, W, YELLOW
@@ -489,6 +490,7 @@ class OnlineMixin:
         if view["version"] > m.version:
             ms = view["ms_left"]
             m.deadline = None if ms is None else self.now + ms / 1000
+        m.starts_at = self.now + (view.get("starts_ms") or 0) / 1000
         m.version, m.view, m.you = view["version"], view, view["you"]   # seats change on a rematch
         marks = view["state"]["marks"]
         m.mine = marks[str(m.you)]
@@ -627,8 +629,10 @@ class OnlineMixin:
                 self.close_card()          # the card must not cost the turn
             if v and v["turn"]:
                 m.turn = v["state"]["marks"][str(v["turn"])]
-        elif m.phase == "roundover" and not self.ink.busy() and self.now >= m.next_at:
-            m.phase, m.erase_at = "erase", self.now
+        elif m.phase == "roundover" and v["status"] == "over":        # someone left before the next round
+            self.online_over()
+        elif m.phase == "roundover" and not self.ink.busy() and self.round_card_done():
+            m.phase, m.erase_at, m.end = "erase", self.now, None
             self.sounds.play("erase")
         elif m.phase == "ending" and not self.ink.busy():
             self.online_over()
@@ -637,7 +641,8 @@ class OnlineMixin:
             m.id, m.version, m.view, m.finished, m.note = v["next_match"], -1, None, False, ""
             m.round += 1
             self.poll_at = 0.0
-            m.phase, m.erase_at = "erase", self.now
+            m.phase, m.erase_at, m.end = "erase", self.now, None
+            self.sounds.music(None)
             self.sounds.play("erase")
 
     def end_online_round(self, prev):
@@ -660,7 +665,16 @@ class OnlineMixin:
         else:
             m.banner = f"{m.seat_names.get(winner, '?')} takes round {prev['round']}"
             self.sounds.play("lose")
-        m.note, m.phase, m.next_at = "", "roundover", self.now + 2.2
+        m.note, m.phase = "", "roundover"
+        rounds = st.get("rounds") or []
+        seats = sorted(m.seat_names, key=lambda s: s != m.you)
+        m.winners = [r["w"] for r in rounds] or [winner]
+        self.make_card(m.banner, "win" if winner == m.you else "lose" if winner else "draw",
+                       [("next round", self.press_next)],
+                       score=[(st.get("wins") or {}).get(str(s), 0) for s in seats],
+                       gained=seats.index(winner) if winner else None,
+                       stats=self.card_stats(rounds[-1:], m.you, winner),
+                       gold=self.fastest_win(rounds[-1]["s"]) if rounds and winner == m.you else "")
 
     def sync_outlines(self, st):
         """Misere with 3-4: a player who made a line is out of the round; their line is struck in grey."""
@@ -780,13 +794,8 @@ class OnlineMixin:
         else:
             m.reason = ""
         wins = v["state"].get("wins") or {}
-        if m.players == 2 and wins and m.them_seat:
-            rounds = f"rounds {wins.get(str(m.you), 0)}-{wins.get(str(m.them_seat), 0)}"
-            m.reason = f"{m.reason}  ·  {rounds}" if m.reason else rounds
         delta = m.me["delta"] or 0
         m.hint = f"rating {delta:+d}  ->  {v['rating']}"
-        if m.me.get("xp_gain"):
-            m.hint += f"  ·  +{m.me['xp_gain']} xp"
         m.cheers = []
         if m.me.get("rank_up"):
             m.cheers.append(f"you reached {m.me['rank_up']}!")
@@ -801,15 +810,20 @@ class OnlineMixin:
             self.ink.add(tally_stroke("L" if who == "me" else "R", m.score[who] - 1, m.colors[mark], self.rng),
                          self.now + 0.2, 0.09)
         them = next((p for p in v["players"] if p["seat"] == m.them_seat), None) if m.players == 2 else None
+        items = [("rematch", self.rematch), ("new game", self.new_opponent), ("menu", self.quit_match)]
         if them and not them["bot"] and winner == m.them_seat:      # lost to a person: offer revenge
-            items = [("rematch", self.rematch), ("revenge", self.revenge), ("new game", self.new_opponent),
-                     ("menu", self.quit_match)]
-            self.over_buttons = [Button(label, (78 + k * 148, 694), action, size=(138, 48), seed=111 + k)
-                                 for k, (label, action) in enumerate(items)]
-        else:
-            self.over_buttons = [Button("rematch", (128, 694), self.rematch, size=(156, 48), seed=111),
-                                 Button("new game", (300, 694), self.new_opponent, size=(156, 48), seed=112),
-                                 Button("menu", (472, 694), self.quit_match, size=(156, 48), seed=113)]
+            items.insert(1, ("revenge", self.revenge))
+        rounds = v["state"].get("rounds") or []
+        seats = sorted(m.seat_names, key=lambda s: s != m.you)
+        m.winners = [r["w"] for r in rounds]
+        lines = [f"{m.reason}  ·  {m.hint}" if m.reason else m.hint] + (
+            m.cheers if len(m.cheers) <= 3 else m.cheers[:2] + [f"and {len(m.cheers) - 2} more"])
+        card = self.make_card(m.banner, {"me": "win", "them": "lose", "draw": "draw"}[who], items,
+                              score=[wins.get(str(s), 0) for s in seats] if any(wins.values()) else None,
+                              pips=[m.colors[v["state"]["marks"][str(w)]] if w else DIM for w in m.winners],
+                              stats=self.card_stats(rounds, m.you, winner), xp=m.me.get("xp_gain"), lines=lines)
+        self.over_buttons = card.buttons
+        self.sounds.music("win" if who == "me" else "lose")
 
     def rematch(self):
         m = self.match
@@ -1087,30 +1101,12 @@ class OnlineMixin:
 
     def draw_online_footer(self):
         m = self.match
-        if m.phase == "over":
-            # the result sits between the names and the board; the buttons go under the board
-            v = m.view
-            color = m.colors[m.mine] if m.banner == "you win!" else DIM if m.banner == "it's a draw" else PINK
-            self.blit_text(m.banner, 46, (300, 112), color, "title")
-            note = f"{m.reason}  ·  {m.hint}" if m.reason else m.hint
-            people = [p for p in v["players"] if not p["bot"] and p["out"] != "resign"] if v else []
-            asked = [p for p in people if p["rematch"] and p["seat"] != m.you]
-            if m.me["rematch"]:
-                note = "waiting for them to say yes..." if m.players == 2 else \
-                    f"{len(asked) + 1} of {len(people)} want a rematch..."
-            elif asked:
-                note = (f"{m.seat_names[asked[0]['seat']]} wants a rematch!" if len(people) == 2
-                        else f"{len(asked)} of {len(people)} want a rematch!")
-            elif m.note:
-                note = m.note
-            self.blit_text(note, 22, (300, 156), YELLOW if "rematch" in note else DIM)
-            cheers = getattr(m, "cheers", [])
-            if len(cheers) > 3:
-                cheers = cheers[:2] + [f"and {len(cheers) - 2} more"]
-            for k, line in enumerate(cheers):
-                self.blit_text(line, 22, (300, 738 + k * 22), YELLOW)
-        elif m.phase == "roundover":
-            color = (m.colors[m.mine] if m.banner.startswith("you") else DIM if m.banner.endswith("draw")
+        if m.phase == "over" and m.end:
+            m.end.wait = rc.rematch_words(m.view, m.seat_names, m.note)
+        if m.end and m.end.visible:
+            return
+        if m.phase in ("over", "roundover"):
+            color = (m.colors[m.mine] if m.banner.startswith("you ") else DIM if m.banner.endswith("draw")
                      else PINK)
             self.blit_text(m.banner, 40, (300, 684), color, "title")
         elif m.phase in ("play", "live", "anim"):

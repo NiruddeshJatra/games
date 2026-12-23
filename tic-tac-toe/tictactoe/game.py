@@ -10,9 +10,10 @@ from engine.sound import Mixer
 
 from . import chalk, logic, modes, school, store, ultimate
 from .chalk import CHALK, DIM, H, PINK, SLATE, W, YELLOW
+from .endcard import EndCardMixin
 from .online import ONLINE_SCENES, OnlineMixin
 from .ui import (BOARD, COLOR, OK_KEYS, WEB, Button, Dust, Ink, Screen, cell_at, cell_center, cell_size,
-                 grid_lines, mark_strokes, tally_stroke)
+                 grid_lines, mark_strokes, star, tally_stroke)
 
 LEVELS = [("easy", "Easy", "makes plenty of mistakes"),
           ("medium", "Medium", "blocks you, mostly"),
@@ -74,6 +75,9 @@ class Match:
         self.rmode = None                         # online: this round's mode, as the server says
         self.view = None                          # online: the latest match view from the server
         self.note_until = math.inf                # online: when a passing note (a skipped turn) goes away
+        self.end = None                           # the round or match card, while one is up
+        self.winners = []                         # who took each round so far
+        self.tally, self.round_at, self.turn_at = {"mv": {}, "slow": {}}, None, 0.0   # this round, for the card
 
     @property
     def is_ultimate(self):
@@ -115,7 +119,7 @@ class Match:
 
 # ---------------------------------------------------------------- the app
 
-class App(OnlineMixin):
+class App(OnlineMixin, EndCardMixin):
     def __init__(self):
         self.screen = Screen()
         self.canvas = pg.Surface((W, H))
@@ -152,6 +156,7 @@ class App(OnlineMixin):
                                      chalk.line((60, 64), (96, 100), 8, CHALK, rng),
                                      chalk.line((96, 64), (60, 100), 8, CHALK, rng),
                                      chalk.arc((520, 86), 20, 19, -2, math.tau * 1.08, 7, YELLOW, rng)], (W, H))
+        self.no_arrow = pg.Surface((1, 1), pg.SRCALPHA)     # the card's buttons have no room for one
         self.ghost = {}                           # faint marks under the pointer, made when first needed
         self.glyph = {mark: chalk.drawn(mark_strokes(mark, (20, 20), random.Random(8), 0.36), (40, 40))
                       for mark in logic.MARKS}
@@ -167,6 +172,8 @@ class App(OnlineMixin):
             self.fields.close()
             self.fields = None
         self.message = ""
+        if scene != "play":
+            self.sounds.music(None)
         back = Button("back", (300, 680), lambda: self.go("menu"), size=(200, 52), seed=9)
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
@@ -309,6 +316,8 @@ class App(OnlineMixin):
         m.won, m.forced = [""] * 9, None
         m.order, m.moves, m.note = {}, 0, ""
         m.turn, m.result, m.phase = m.starter, None, "intro"
+        m.end, m.tally, m.round_at = None, {"mv": {}, "slow": {}}, None
+        self.sounds.music(None)
         speed, delay = (0.12, 0.1) if fast else (0.2, 0.25)
         speed *= 3 / min(m.n, 5)
         lines = self.grid_strokes()
@@ -330,6 +339,9 @@ class App(OnlineMixin):
 
     def next_turn(self):
         m = self.match
+        m.turn_at = self.now
+        if m.round_at is None:
+            m.round_at = self.now
         if m.mode == "online":
             m.phase = "live"
         elif m.human_turn():
@@ -343,6 +355,7 @@ class App(OnlineMixin):
         if m.mode == "online":
             self.place_online(i)
             return
+        self.log_move()
         gone = school.place(m.board, m.rules, m.order, i, m.turn) if m.rules else None
         m.board[i], m.moves, m.note = m.turn, m.moves + 1, ""
         if gone is not None:
@@ -373,6 +386,7 @@ class App(OnlineMixin):
         """The clock ran out: the turn passes on (in ultimate the next player may go anywhere)."""
         m = self.match
         m.note = "time's up: turn skipped" if m.vs_computer else f"time's up: {m.name(m.turn)} skipped"
+        m.tally["slow"][m.turn] = self.now - m.turn_at
         m.forced = None
         m.turn = m.next_mark(m.turn)
         self.sounds.play("back")
@@ -427,6 +441,7 @@ class App(OnlineMixin):
         who = m.result[0]
         m.score[who] += 1
         m.phase, m.hint = "over", ""
+        m.winners.append(None if who == "draw" else who)
         if who == "draw":
             m.banner = "it's a draw"
             self.sounds.play("draw")
@@ -444,24 +459,46 @@ class App(OnlineMixin):
             if store.record(self.data, m.level, outcome) and self.data["streak"] >= 2:
                 m.hint = f"new best: {self.data['streak']} wins in a row!"
             store.save(self.data)
+        self.show_round_card()
+
+    def show_round_card(self):
+        m = self.match
+        who = m.result[0]
+        winner = None if who == "draw" else who
+        me = "X" if m.vs_computer else None
+        tone = "draw" if not winner else "lose" if me and winner != me else "win"
+        took = self.now - (self.now if m.round_at is None else m.round_at)
+        gold = self.fastest_win(took) if me and winner == me else ""
+        stats = self.card_stats([{**m.tally, "s": took}], me, winner)
+        if m.level_done:
+            label = "try again" if m.stars is None else "next level" if m.level + 1 < len(school.LEVELS) else "done"
+            self.make_card(m.banner, "win" if m.stars else "lose", [(label, self.next_round)], stars=m.stars,
+                           score=None if m.stars else [m.score["X"], m.score["O"]], gold=gold, stats=stats,
+                           lines=[m.hint] if m.hint else [])
+            self.sounds.music("win" if m.stars else "lose")
+            return
+        lines = [m.hint] if m.mode == "school" else []
+        self.make_card(m.banner, tone, [("next round", self.next_round)], score=[m.score[k] for k in m.marks],
+                       gained=m.marks.index(winner) if winner else None, stats=stats, lines=lines,
+                       gold=gold or ("" if lines else m.hint))
 
     def school_round_over(self):
         """First to two round wins takes the level; clearing it earns stars and opens the next."""
         m = self.match
         if m.score["X"] < 2 and m.score["O"] < 2:
-            m.hint = f"you {m.score['X']} - {m.score['O']} teacher. first to 2 clears the level"
+            m.hint = "first to 2 clears the level"
             return
-        m.level_done = True
+        m.level_done, m.stars = True, None
         if m.score["O"] >= 2:
-            m.banner, m.hint = "the teacher wins", "tap or press Enter to try again"
+            m.banner = "the teacher wins"
             return
         stars = school.stars(m.score["X"], m.score["O"], m.score["draw"])
+        m.stars = stars
         better = store.award(self.data, SCHOOL_ORDER[m.level], stars)
         store.save(self.data)
         m.banner = "level cleared!"
         last = m.level + 1 == len(school.LEVELS)
-        m.hint = (f"{stars} star{'s' if stars > 1 else ''}{' - a new best' if better else ''}. "
-                  + ("you passed chalk school!" if last else "tap for the next level"))
+        m.hint = "you passed chalk school!" if last else "a new best" if better else ""
         self.shake = 0.4
 
     def next_round(self):
@@ -477,7 +514,7 @@ class App(OnlineMixin):
             return
         m.starter = m.next_mark(m.starter)
         m.round += 1
-        m.phase, m.erase_at = "erase", self.now
+        m.phase, m.erase_at, m.end = "erase", self.now, None
         self.sounds.play("erase")
 
     def update_erase(self):
@@ -526,6 +563,8 @@ class App(OnlineMixin):
             return
         self.now += dt                       # an online match goes on while paused: the clock is real
         self.ink.update(self.layer, self.now, self.dust)
+        if m.end:
+            m.end.update(dt)
         if online and m.phase != "intro" and m.phase != "erase":
             self.update_online_match()
         elif m.phase == "intro" and not self.ink.busy():
@@ -555,8 +594,7 @@ class App(OnlineMixin):
         if self.scene == "play":
             if self.paused:
                 return self.pause_buttons
-            m = self.match
-            return self.over_buttons if m and m.mode == "online" and m.phase == "over" else []
+            return self.card_buttons()
         return self.buttons
 
     def handle(self, event):
@@ -598,12 +636,13 @@ class App(OnlineMixin):
             return
         for button in self.active_buttons():
             if button.rect.collidepoint(pos):
-                self.press(button)
+                if not self.card_blocks():
+                    self.press(button)
                 return
         if self.scene != "play" or self.paused:
             return
         m = self.match
-        if math.dist(pos, HELP_SPOT) < 26 and m.phase != "over":
+        if math.dist(pos, HELP_SPOT) < 26 and not m.end:
             self.show_card(self.card_mode())
         elif math.dist(pos, (300, 50)) < 28:
             self.paused, self.focus = True, 0
@@ -613,8 +652,6 @@ class App(OnlineMixin):
             i = self.target(cell_at(pos, m.n))
             if i is not None:
                 self.place(i)
-        elif m.phase == "over" and m.mode != "online":
-            self.next_round()
 
     def key(self, key):
         buttons = self.active_buttons()
@@ -625,6 +662,8 @@ class App(OnlineMixin):
             elif key in (pg.K_DOWN, pg.K_RIGHT, pg.K_TAB):
                 self.focus = (self.focus + 1) % len(buttons)
                 self.sounds.play("hover")
+            elif key in OK_KEYS and self.card_blocks():
+                pass
             elif key in OK_KEYS:
                 self.press(buttons[min(self.focus, len(buttons) - 1)])
             elif key == pg.K_ESCAPE:
@@ -648,8 +687,6 @@ class App(OnlineMixin):
             self.show_card(self.card_mode())
         elif key in (pg.K_ESCAPE, pg.K_p):
             self.paused, self.focus = True, 0
-        elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
-            self.next_round()
         elif m.phase == "play":
             moves = {pg.K_LEFT: (-1, 0), pg.K_RIGHT: (1, 0), pg.K_UP: (0, -1), pg.K_DOWN: (0, 1)}
             if key in moves:
@@ -693,7 +730,8 @@ class App(OnlineMixin):
         else:
             self.draw_page()
         for k, button in enumerate(self.active_buttons()):
-            button.draw(c, k == self.focus, self.arrow)
+            button.draw(c, k == self.focus, self.no_arrow if self.end_card() else self.arrow)
+        self.veil_buttons()
         self.dust.draw(c)
         shake = (0, 0)
         if self.shake:
@@ -796,9 +834,10 @@ class App(OnlineMixin):
             self.draw_online_footer()
         else:
             self.draw_footer()
-        if m.phase != "over" and not self.paused:
+        if m.phase not in ("over", "roundover") and not self.paused:
             pg.draw.circle(c, DIM, HELP_SPOT, 19, 2)
             self.blit_text("?", 28, (HELP_SPOT[0] + 1, HELP_SPOT[1] - 1), DIM, "title")
+        self.draw_end_card()
         if self.card:
             self.draw_card()
         if self.paused:
@@ -919,12 +958,12 @@ class App(OnlineMixin):
     def draw_footer(self):
         m = self.match
         # the line under the board
+        if m.end and m.end.visible:
+            return
         if m.phase == "over":
             who = m.result[0]
             color = DIM if who == "draw" else PINK if (m.vs_computer and who != "X") else m.colors[who]
             self.blit_text(m.banner, 54, (300, 676), color, "title")
-            self.blit_text(m.hint or "tap or press Enter for the next round", 24, (300, 722),
-                           YELLOW if m.hint else DIM)
         elif m.phase == "cpu":
             who = "thinking" if m.players == 2 else f"{m.name(m.turn)} is thinking"
             self.blit_text(who + "." * (int(self.now * 3) % 4), 30, (300, 686), m.colors[m.turn] if m.players > 2 else YELLOW)
@@ -940,13 +979,6 @@ class App(OnlineMixin):
             elif m.mode == "ultimate":
                 free = m.forced is None or m.won[m.forced]
                 self.blit_text("any open board" if free else "play in the lit board", 22, (300, 720), DIM)
-
-
-def star(surf, center, radius, color, filled=True):
-    x, y = center
-    pts = [(x + math.sin(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45),
-            y - math.cos(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45)) for k in range(10)]
-    pg.draw.polygon(surf, color, pts, 0 if filled else 2)
 
 
 async def main():

@@ -23,6 +23,7 @@ def until(app, *phases, limit=4000):
 def crack(app, misses=(50,)):
     """You crack the safe after these misses; the computer's guesses in between are misses too."""
     m = app.match
+    m.secret = 0                                            # the computer may start: it must not crack it
     until(app, "play")
     m.secret = 40
     for g in (*misses, 40):

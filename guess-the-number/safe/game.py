@@ -22,13 +22,15 @@ LEVELS = [("easy", "Easy", "spins the dial at random"),
 HOW_TO = ["The vault: ten code locks to crack on your own. Each guess gets a gold for every right "
           "digit in the right place and a silver for every right digit in the wrong place. "
           "Crack it before the tries run out; fewer tries, more stars.",
-          "Vs computer: the safe hides a number from 1 to 100. Take turns guessing it.",
-          "After every guess the dial tells everyone: higher or lower. The lit numbers on the ring "
-          "are the ones still possible, and every guess must be one of them.",
+          "Safecracker Duel, against a character or online: both hide a code and crack the other's "
+          "at the same time. Seven moves, a few questions, one trick. The ? in the game explains it.",
+          "Classic: the safe hides a number from 1 to 100. Take turns guessing it. After every "
+          "guess the dial tells everyone: higher or lower. The lit numbers on the ring are the ones "
+          "still possible, and every guess must be one of them.",
           "Whoever cracks the safe wins the round. First to 3 rounds wins the match. "
           "Each round the next player starts.",
-          "Play Online: 2 to 4 players, ratings, 45 seconds a guess. Run out of time or leave and "
-          "you are out; the rest play on.",
+          "Play Online: 2 to 4 players, ratings, 20 seconds a guess, 25 a duel turn. Too slow skips "
+          "your turn; three in a row, or leaving, and you are out.",
           "Type a number with the keypad or the keyboard, or tap the ring, then OK. "
           "Up and down arrows nudge it. Esc pauses."]
 CREDITS = [("Guess the Number, safe-cracker edition", 30, PEN, "title"),

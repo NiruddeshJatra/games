@@ -6,7 +6,7 @@ niruddeshjatra games. It lives in the **ArcZero** Supabase project
 
 Run the `.sql` files in order in the Supabase SQL editor (0001-0005 applied
 to the live project on 2026-12-13, 0006 on 2026-12-14, 0007 and 0008 on
-2026-12-19, 0009 on 2026-12-20, 0010 not yet). `tests/000N_*_test.sql`
+2026-12-19, 0009 on 2026-12-20, 0010 and 0011 not yet). `tests/000N_*_test.sql`
 checks migration N (0007 on): run it right after its migration in one
 transaction; it ends in an error carrying the results, so nothing is kept.
 
@@ -21,7 +21,7 @@ How it works:
 - A match is one row in `matches` plus one row per seat in `match_seats`
   (2 to 4 seats; a seat holds a person or a computer player). The server owns
   the rules: whose turn it is, whether a move is legal (`games_apply`), who
-  won, the 30 second move clock and the ratings (`games_finish`: pairwise Elo
+  won, the move clock and the ratings (`games_finish`: pairwise Elo
   between the people, K = 32 / (people - 1)). Clients poll `games_poll` about
   once a second; each poll also lets computer players move and knocks out a
   player whose clock ran out (`games_advance`).
@@ -78,6 +78,17 @@ How it works:
   call it. `state.rounds` keeps a line per finished round (winner, seconds,
   moves, slowest moves, Dots' scoring moves, Guess's closest misses) for the
   cards; the round in play is in `state.tally`, which the view drops.
+- Safecracker Duel (0011): `mode = 'duel'` for Guess the Number with 2 seats,
+  best of 1, 3 or 5 (quick matches: 3). Both seats move at once, so
+  `matches.turn` is null and `state.locked` lists who has moved; a turn is
+  settled when both have (`games_duel_settle`). Moves: `{"hide": code}`, then
+  `{"guess": code}` or `{"ask": card}`, each with an optional `trick`, and
+  `{"liar": try}`. Codes, locked moves, answers and tricks live in
+  `state.secret`; a player gets their own as `mine`. 20 s to hide, 25 s a turn,
+  plus 2 s grace. The rules mirror `guess-the-number/safe/duel.py`; change both
+  together (the 0011 test replays games recorded from the Python rules).
+- Guess the Number's classic game (0011) has 20 s a guess plus 2 s grace; a
+  late turn is skipped, the third in a row puts the player out.
 - Functions that change a match lock its `matches` row before its seats
   (0004), so two calls on one match never deadlock.
 - `matches_v1` holds the games played before 0003 (two seats only); nothing

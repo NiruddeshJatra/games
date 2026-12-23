@@ -16,6 +16,7 @@ from engine import roundcard as rc
 from . import look
 from .look import INK, PENCIL, RED, ACCENT
 from engine.textinput import Field, Fields
+from . import store
 from .ui import Button
 
 GAME = "guess"
@@ -45,6 +46,8 @@ class OnlineMixin:
         self.board_tab, self.board_rows = GAME, None
         self.profile, self.profile_call = None, None
         self.confirm_leave = False
+        self.online_mode = "classic" if self.data["options"].get("online_mode") == "classic" else "duel"
+        self.online_best = 3           # rounds of a duel in a room; quick matches are always best of 3
         rng = random.Random(61)
         self.field_box = {}
         for size in ((340, 54), (220, 76)):
@@ -157,8 +160,14 @@ class OnlineMixin:
                                                          self.invite),
                      ("join a friend", lambda: self.go("join")), ("my profile", lambda: self.go("profile")),
                      ("sign out", self.sign_out)]
-            return self.player_buttons(232, "lobby") + [
-                Button(label, (300, 306 + k * 64), action, size=(340, 50), seed=80 + k)
+            if self.players > 2:
+                return self.player_buttons(232, "lobby") + [
+                    Button(label, (300, 306 + k * 64), action, size=(340, 50), seed=80 + k)
+                    for k, (label, action) in enumerate(items)] + [back_menu]
+            choice = [Button(self.online_mode_label(), (210, 290), self.next_online_mode, size=(270, 46), seed=86),
+                      Button(self.online_best_label(), (450, 290), self.next_online_best, size=(180, 46), seed=87)]
+            return self.player_buttons(232, "lobby") + choice + [
+                Button(label, (300, 354 + k * 57), action, size=(340, 46), seed=80 + k)
                 for k, (label, action) in enumerate(items)] + [back_menu]
         if scene == "join":
             self.fields = Fields([Field("code", (190, 280, 220, 76), "code", 4)])
@@ -226,11 +235,40 @@ class OnlineMixin:
 
     # finding an opponent
 
+    def online_mode_label(self):
+        return "Safecracker Duel" if self.online_mode == "duel" else "classic: 1 to 100"
+
+    def online_best_label(self):
+        return f"room: best of {self.online_best}" if self.online_mode == "duel" else "first to 3"
+
+    def relabel_choice(self):
+        for b in self.buttons:
+            if b.action == self.next_online_mode:
+                b.label = self.online_mode_label()
+            elif b.action == self.next_online_best:
+                b.label = self.online_best_label()
+
+    def next_online_mode(self):
+        self.online_mode = "classic" if self.online_mode == "duel" else "duel"
+        self.data["options"]["online_mode"] = self.online_mode
+        store.save(self.data)
+        self.relabel_choice()
+
+    def next_online_best(self):
+        if self.online_mode == "duel":
+            self.online_best = {1: 3, 3: 5, 5: 1}[self.online_best]
+            self.relabel_choice()
+
+    def table_mode(self):
+        return self.online_mode if self.players == 2 else "classic"      # a duel is for two
+
     def quick_match(self):
-        self.send("games_quick_match", self.got_table, p_token=self.token(), p_game=GAME, p_seats=self.players)
+        self.send("games_quick_match", self.got_table, p_token=self.token(), p_game=GAME, p_seats=self.players,
+                  p_mode=self.table_mode())
 
     def invite(self):
-        self.send("games_create_room", self.got_table, p_token=self.token(), p_game=GAME, p_seats=self.players)
+        self.send("games_create_room", self.got_table, p_token=self.token(), p_game=GAME, p_seats=self.players,
+                  p_mode=self.table_mode(), p_best=self.online_best)
 
     def start_now(self):
         if self.watch:
@@ -292,7 +330,8 @@ class OnlineMixin:
             self.go("lobby")
 
     def play_computer_instead(self):
-        self.cancel_wait(lambda: self.start("cpu", "medium"))
+        self.cancel_wait(lambda: self.start("duel", "logical") if self.table_mode() == "duel"
+                         else self.start("cpu", "medium"))
 
     # leaderboard
 
@@ -319,6 +358,10 @@ class OnlineMixin:
         m.move_call, m.note, m.finished, m.deadline = None, "", False, None
         m.leaving_to = None
         st = view["state"]
+        if st.get("mode") == "duel":
+            self.apply_view(view)
+            self.begin_duel(st)
+            return
         m.shown = (st["round"], len(st["log"]))
         self.apply_view(view)
         m.state = st
@@ -381,7 +424,13 @@ class OnlineMixin:
             return
         if m.phase in ("live", "play") and v:
             events = self.new_guesses(v["state"])
+            missed, before = v["state"].get("miss") or {}, m.state.get("miss") or {}
             m.state = v["state"]
+            for seat, n in missed.items():
+                if n > before.get(seat, 0) and v["status"] == "playing":
+                    m.flash = f"{m.seat_names[int(seat)]} ran out of time: turn skipped"
+                    m.flash_color, m.flash_until = RED, self.now + 2.5
+                    self.sounds.play("draw")
             if events:
                 e = events[-1]
                 self.show_guess(e["s"], e["g"], e["r"])
@@ -473,10 +522,10 @@ class OnlineMixin:
         delta = m.me["delta"] or 0
         m.hint = f"rating {delta:+d}  ->  {v['rating']}"
         rev = m.state.get("reveal")
+        story = self.duel_match_lines() if m.duel else [f"the last safe opened on {rev['secret']}"] if rev else []
         card = self.match_card({"me": "win", "them": "lose", "draw": "draw"}[who], winner, m.state.get("rounds") or [],
                                self.match_items(), xp=m.me.get("xp_gain"),
-                               lines=rc.match_lines(m.reason, m.hint, []) + (
-                                   [f"the last safe opened on {rev['secret']}"] if rev else []))
+                               lines=rc.match_lines(m.reason, m.hint, []) + story)
         self.over_buttons = card.buttons
 
     def rematch(self):
@@ -572,6 +621,8 @@ class OnlineMixin:
         else:
             text("finding players" if seats > 2 else "finding an opponent", 56, (300, 130), kind="title")
             text(f"{int(waited)} s" + dots, 30, (300, 230), PENCIL)
+        if v.get("mode") == "duel":
+            text(f"Safecracker Duel, best of {v.get('best') or 3}", 26, (300, 182), PENCIL)
         if seats > 2 or v.get("kind") == "room":
             text(f"{len(people)} of {seats} players here" + ("" if len(people) == seats else dots), 28, (300, 420))
             names = ", ".join("you" if p["seat"] == v.get("you") else p["username"] for p in people)
@@ -650,6 +701,7 @@ class OnlineMixin:
         self.blit_text(f"round {m.state['round']}", 22, (70, 50), PENCIL)
         if live and m.deadline is not None and v and v["turn"] and v["status"] == "playing":
             left = max(0, math.ceil(m.deadline - self.now))
+            left = 20 if left in (21, 22) else left              # the server allows 2 s more than it says
             hurry = left <= 10 and v["turn"] == m.you
             self.blit_text(f"{left // 60}:{left % 60:02d}", 28, (530, 50), RED if hurry else PENCIL)
         if self.poll_fails >= 3:
@@ -668,6 +720,8 @@ class OnlineMixin:
         if m.phase == "over":
             color = ACCENT if m.banner == "you win!" else PENCIL if m.banner == "it's a draw" else RED
             self.blit_text(m.banner, 40, (300, 580), color, "title")
+        elif m.duel:
+            return                                 # it has a line of its own
         elif m.note:
             self.blit_text(m.note, 24, (300, y), RED)
         elif self.now < m.flash_until and m.flash:

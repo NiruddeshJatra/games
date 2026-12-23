@@ -91,7 +91,10 @@ def test_practice_and_level_cards(app):  # noqa: F811
         app.finish_level()
         assert m.end.buttons[0].label == label and m.end.stars == stars
         assert dict(m.end.stats)["food"] == f"{m.run.eaten} of 10"
+        assert app.sounds._bed == ("win" if done == "clear" else "lose")
         wait(app, 2.2)
+        app.next_round()
+        assert app.sounds._bed is None                      # the next try starts quiet
 
 
 def test_online_match_card(app, monkeypatch):  # noqa: F811

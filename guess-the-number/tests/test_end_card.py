@@ -104,12 +104,13 @@ def test_vault_card(app):  # noqa: F811
         until(app, "over")
         assert m.end.buttons[0].label == label and m.end.stars == (3 if cracked else None)
         assert "the code was 12" in m.end.lines
+        assert app.sounds._bed == ("win" if cracked else "lose")
         wait(app, 1.9)
         app.key(pg.K_RETURN)
         assert app.match is m
         wait(app, 0.2)
         app.key(pg.K_RETURN)
-        assert app.match is not m
+        assert app.match is not m and app.sounds._bed is None
 
 
 # ---------------------------------------------------------------- online

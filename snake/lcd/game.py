@@ -250,6 +250,7 @@ class App(OnlineMixin, EndCardMixin):
 
     def begin_round(self):
         m = self.match
+        self.sounds.music(None)
         if m.mode == "solo":
             m.run = campaign.Run(m.level, self.rng)
             m.state = m.run.state
@@ -383,12 +384,14 @@ class App(OnlineMixin, EndCardMixin):
             m.banner = "crashed"
             m.tally["crash"] = logic.crash(m.state, "1", m.seat_names)
             self.make_card(m.banner, "lose", [("try again", self.next_round)], stats=self.snake_stats(food))
+            self.sounds.music("lose")
             return
         stars = run.stars()
         m.banner = "level clear!"
         better = store.award(self.data, ORDER[m.level], stars)
         store.save(self.data)
         self.sounds.play("win")
+        self.sounds.music("win")
         last = m.level + 1 == len(campaign.LEVELS)
         lines = ["a new best"] * bool(better) + ["that was the last level"] * last
         bonuses = ("bonuses", f"{run.bonus_got} of {run.bonus_shown}")

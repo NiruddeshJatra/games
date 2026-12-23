@@ -98,6 +98,7 @@ def test_notebook_card_has_stars(app):  # noqa: F811
         m.phase = "anim"
         app.after_place()
         assert m.end.buttons[0].label == label and m.end.stars == stars
+        assert app.sounds._bed == ("win" if stars else "lose")
         wait(app, 2.5)
 
 

@@ -598,6 +598,8 @@ class App(OnlineMixin, EndCardMixin):
             label = "next round"
             kw.update(score=[m.score[k] for k in m.marks], gained=m.marks.index(winner) if winner else None)
         self.make_card(m.banner, tone, [(label, self.next_round)], **kw)
+        if m.page:
+            self.sounds.music("win" if m.cleared else "lose")
 
     def finish_page(self):
         """One round is a page: more points than the computer clears it and earns stars."""

@@ -9,8 +9,10 @@ asks it about once a second what changed, and sends the player's moves.
 import pygame as pg
 
 from engine import net
+from engine import roundcard as rc
 
 from . import logic, look, rt
+from .endcard import new_tally
 from .look import INK, PENCIL, RED, ACCENT
 from engine.textinput import Field, Fields
 from .ui import BOARD, Button
@@ -333,6 +335,8 @@ class OnlineMixin:
         m.phase, m.count, m.clock, m.acc = "joining", 3.0, logic.TIME_LIMIT, 0.0
         m.opened = m.heard = m.sent = self.now
         m.reported = False
+        m.end, m.tally = None, new_tally()
+        self.sounds.music(None)
 
     def apply_view(self, view):
         m = self.match
@@ -359,10 +363,14 @@ class OnlineMixin:
         m = self.match
         v = m.view
         if m.phase == "over":
+            if m.end:
+                m.end.wait = rc.rematch_words(v, m.seat_names, m.note)
             if v and v.get("next_match"):                  # a rematch: same people, new board
                 self.watch = v["next_match"]
                 m.id, m.version, m.view, m.finished, m.note = v["next_match"], -1, None, False, ""
-                m.phase, m.round = "rematch", m.round + 1
+                m.phase, m.round, m.end, m.state = "rematch", m.round + 1, None, None
+                m.tally = new_tally()
+                self.sounds.music(None)
                 self.poll_at = 0.0
             return
         if m.phase == "rematch":
@@ -474,9 +482,14 @@ class OnlineMixin:
             m.reason = ""
         delta = m.me["delta"] or 0
         m.hint = f"rating {delta:+d}  ->  {v['rating']}"
-        self.over_buttons = [Button("rematch", (128, 694), self.rematch, size=(156, 48), seed=111),
-                             Button("new game", (300, 694), self.new_opponent, size=(156, 48), seed=112),
-                             Button("menu", (472, 694), self.quit_match, size=(156, 48), seed=113)]
+        names = sorted(m.seat_names, key=lambda s: s != m.you)
+        tally = [m.wins.get(m.seat_names[s], 0) for s in names]
+        card = self.make_card(m.banner, {"me": "win", "them": "lose", "draw": "draw"}[who], self.match_items(),
+                              score=tally if any(tally) else None, xp=m.me.get("xp_gain"),
+                              stats=self.snake_stats(seconds=logic.TIME_LIMIT - m.clock) if m.state else [],
+                              gold=self.longest_gold(), lines=rc.match_lines(m.reason, m.hint, []))
+        self.over_buttons = card.buttons
+        self.sounds.music("win" if who == "me" else "lose")
 
     def rematch(self):
         m = self.match
@@ -660,19 +673,8 @@ class OnlineMixin:
     def draw_online_footer(self):
         m = self.match
         if m.phase == "over":
-            v = m.view
-            note = f"{m.reason}  {m.hint}" if m.reason else m.hint
-            people = [p for p in v["players"] if not p["bot"] and p["out"] != "resign"] if v else []
-            asked = [p for p in people if p["rematch"] and p["seat"] != m.you]
-            if m.me["rematch"]:
-                note = "waiting for them to say yes..." if m.players == 2 else \
-                    f"{len(asked) + 1} of {len(people)} want a rematch..."
-            elif asked:
-                note = (f"{m.seat_names[asked[0]['seat']]} wants a rematch!" if len(people) == 2
-                        else f"{len(asked)} of {len(people)} want a rematch!")
-            elif m.note:
-                note = m.note
-            self.draw_banner(m.banner, note)
+            if m.end and not m.end.visible:
+                self.draw_banner(m.banner)
         elif m.phase in ("joining", "rematch") or not m.state:
             self.blit_text("connecting to the others" + "." * (int(self.t * 3) % 4), 26, BOARD.center, INK)
         elif m.note:

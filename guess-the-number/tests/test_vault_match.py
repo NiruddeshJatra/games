@@ -88,7 +88,8 @@ def test_cracking_a_lock_saves_stars_and_opens_the_next(app):
     assert m.run["cracked"] and m.banner == "cracked it!"
     assert app.data["stars"]["1"] == vault.stars(m.run["used"], vault.LEVELS[0])
     assert store.load()["stars"]["1"] >= 1 and store.unlocked(app.data, game.VAULT_ORDER, 1)
-    app.click((300, 400))
+    app.update(2.1)                                 # the card is up and awake
+    app.click(m.end.slots[0][0])
     assert app.match.level == 1
 
 

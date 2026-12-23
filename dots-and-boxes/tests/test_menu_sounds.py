@@ -20,6 +20,9 @@ class Heard:
     def update(self, dt):
         pass
 
+    def music(self, name):
+        pass
+
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):

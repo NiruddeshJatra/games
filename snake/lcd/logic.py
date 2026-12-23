@@ -114,6 +114,23 @@ def step(state, rng=random):
     return sorted(dead)
 
 
+def crash(state, seat, names):
+    """What a snake that has just died ran into, in a few words. names: {1: "you", 2: "bo", ...}"""
+    n, (x, y), body = state["size"], state["snakes"][seat]["body"][0], state["snakes"][seat]["body"][1:]
+    if not (0 <= x < n and 0 <= y < n) or [x, y] in state.get("walls", ()):
+        return "hit the wall"
+    if (x, y) in walls(state):
+        return "walls closed in"
+    if [x, y] in body:
+        return "bit yourself"
+    for k, s in sorted(state["snakes"].items(), key=lambda item: not item[1]["alive"]):
+        if k != seat and s["body"][0] == [x, y]:
+            return "head to head"
+        if k != seat and [x, y] in s["body"]:
+            return f"hit {names.get(int(k), 'a snake')}"
+    return "crashed"
+
+
 def winner(state, time_up):
     """The seat that won (as a number), 0 for a draw, or None while play goes on."""
     alive = [k for k, s in state["snakes"].items() if s["alive"]]

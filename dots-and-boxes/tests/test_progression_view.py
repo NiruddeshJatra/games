@@ -232,7 +232,7 @@ def finished(app, winner, you=2, bots=(), me=None, **top):
 def test_end_screen_xp_and_rank_up(app):
     finished(app, 2, me={"xp_gain": 80, "rank_up": "chalk",
                          "goals_done": [{"key": "win", "period": "day", "target": 2}]})
-    assert "+80 xp" in app.match.hint
+    assert app.match.end.xp == 80
     assert app.match.cheers == ["you reached chalk!", "goal done: win 2 matches +50"]
     app.draw()
 

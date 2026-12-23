@@ -9,9 +9,10 @@ import pygame as pg
 from engine.sound import Mixer
 
 from . import campaign, logic, look, store
+from .endcard import EndCardMixin, new_tally
 from .look import ACCENT, CELL, H, INK as PEN, PAPER, PENCIL, RED, W
 from .online import ONLINE_SCENES, OnlineMixin
-from .ui import ARROWS, BOARD, OK_KEYS, PAD, WEB, Button, Screen, pad_at, pad_rect, swipe
+from .ui import ARROWS, BOARD, OK_KEYS, PAD, WEB, Button, Screen, pad_at, pad_rect, star, swipe
 
 LEVELS = [("easy", "Easy", "wanders off now and then"),
           ("medium", "Medium", "heads straight for the food"),
@@ -60,6 +61,8 @@ class Match:
         self.banner, self.hint, self.note = "", "", ""
         self.seat_names = {k: self.cpu_name(k) for k in range(1, players + 1)}
         self.chan, self.host = None, False
+        self.end, self.tally = None, new_tally()   # the round or match card, and what it counts
+        self.play_at = 0.0                      # when the snakes set off
 
     def cpu_name(self, seat):
         if seat == 1:
@@ -74,7 +77,7 @@ class Match:
 BACK_LABELS = ("back", "main menu", "leave match")   # these sound like going back
 
 
-class App(OnlineMixin):
+class App(OnlineMixin, EndCardMixin):
     def __init__(self):
         self.screen = Screen()
         self.canvas = pg.Surface((W, H))
@@ -123,6 +126,8 @@ class App(OnlineMixin):
             self.fields.close()
             self.fields = None
         self.message = ""
+        if scene != "play":
+            self.sounds.music(None)
         back = Button("back", (300, 700), lambda: self.go("menu"), size=(200, 52), seed=9)
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
@@ -250,10 +255,10 @@ class App(OnlineMixin):
             m.state = m.run.state
         elif m.mode == "practice":
             m.state = logic.new_game(1, self.rng, wrap=True)
-            m.longest = logic.START_LEN
         else:
             m.state = logic.new_game(m.players, self.rng)
         m.phase, m.count, m.clock, m.acc, m.result = "count", 3.0, logic.TIME_LIMIT, 0.0, None
+        m.end, m.tally = None, new_tally()
         self.sounds.play("click")
 
     def steer(self, d):
@@ -282,6 +287,7 @@ class App(OnlineMixin):
     def react(self, before, dead):
         m = self.match
         me = str(m.you)
+        self.note_growth(before, dead, logic.TIME_LIMIT - m.clock)
         if me in dead:
             self.sounds.play("lose")
             self.shake = 0.3
@@ -311,6 +317,12 @@ class App(OnlineMixin):
         if store.record(self.data, m.level, outcome) and self.data["streak"] >= 2:
             m.hint = f"new best: {self.data['streak']} wins in a row!"
         store.save(self.data)
+        seats = list(range(1, m.players + 1))
+        gold = self.longest_gold()
+        self.make_card(m.banner, "win" if winner == m.you else "lose" if winner else "draw",
+                       [("next round", self.next_round)], score=[m.wins.get(k, 0) for k in seats],
+                       gained=seats.index(winner) if winner else None, gold=gold or m.hint,
+                       stats=self.snake_stats(seconds=logic.TIME_LIMIT - m.clock), lines=[m.hint] if gold and m.hint else [])
 
     def next_round(self):
         m = self.match
@@ -345,33 +357,32 @@ class App(OnlineMixin):
         while m.acc >= self.step_time() and m.phase == "play":
             m.acc -= self.step_time()
             grown = len(s["body"]) + s["grow"]
-            if logic.step(m.state, self.rng):
+            dead = logic.step(m.state, self.rng)
+            self.note_growth({"1": grown}, dead, self.now - m.play_at)
+            if dead:
                 self.sounds.play("lose")
                 self.shake, self.flash = 0.35, 0.25
                 vibrate(180)
                 self.finish_practice()
             elif len(s["body"]) + s["grow"] > grown:
                 self.sounds.play("eat")
-            m.longest = max(m.longest, len(s["body"]) + s["grow"])
 
     def finish_practice(self):
         m = self.match
-        best = self.data["options"].get("practice_best", 0)
-        m.phase = "over"
-        if m.longest > best:
-            self.data["options"]["practice_best"] = best = m.longest
-            store.save(self.data)
-            m.banner = "new best!"
-        else:
-            m.banner = "crashed"
-        m.hint = f"length {m.longest}, best {best} - tap or press Enter to go again"
+        m.phase, m.banner = "over", "crashed"
+        gold = self.longest_gold("practice_best")
+        self.make_card(m.banner, "lose", [("go again", self.next_round)], stats=self.snake_stats(), gold=gold,
+                       lines=[] if gold else [f"your longest is {self.data['options']['practice_best']}"])
 
     def finish_level(self):
         m, run = self.match, self.match.run
         m.phase, m.hint = "over", ""
+        m.tally.update(longest=len(m.state["snakes"]["1"]["body"]) + m.state["snakes"]["1"]["grow"], time=run.elapsed)
+        food = f"{run.eaten} of {run.goal}"
         if run.done == "crash":
             m.banner = "crashed"
-            m.hint = f"{run.eaten} of {run.goal} eaten - tap or press Enter to try again"
+            m.tally["crash"] = logic.crash(m.state, "1", m.seat_names)
+            self.make_card(m.banner, "lose", [("try again", self.next_round)], stats=self.snake_stats(food))
             return
         stars = run.stars()
         m.banner = "level clear!"
@@ -379,8 +390,10 @@ class App(OnlineMixin):
         store.save(self.data)
         self.sounds.play("win")
         last = m.level + 1 == len(campaign.LEVELS)
-        m.hint = ("new best! " if better else "") + ("that was the last level" if last else
-                                                     "tap or press Enter for the next level")
+        lines = ["a new best"] * bool(better) + ["that was the last level"] * last
+        bonuses = ("bonuses", f"{run.bonus_got} of {run.bonus_shown}")
+        self.make_card(m.banner, "win", [("done" if last else "next level", self.next_round)], stars=stars,
+                       stats=self.snake_stats(food)[:3] + [bonuses], lines=lines)
         for k in range(28):
             angle = k * math.tau / 28
             speed = self.rng.uniform(120, 260)
@@ -413,13 +426,15 @@ class App(OnlineMixin):
         if self.scene != "play" or m is None or (self.paused and not online):
             return
         self.now += dt                       # an online match goes on while paused: other people are playing
+        if m.end:
+            m.end.update(dt)
         if online:
             self.update_online_match(dt)
             return
         if m.phase == "count":
             m.count -= dt
             if m.count <= 0:
-                m.phase = "play"
+                m.phase, m.play_at = "play", self.now
                 self.sounds.play("click")
         elif m.phase == "play" and m.mode == "solo":
             self.play_solo(dt)
@@ -443,8 +458,7 @@ class App(OnlineMixin):
         if self.scene == "play":
             if self.paused:
                 return self.pause_buttons
-            m = self.match
-            return self.over_buttons if m and m.mode == "online" and m.phase == "over" else []
+            return self.card_buttons()
         return self.buttons
 
     def handle(self, event):
@@ -488,15 +502,13 @@ class App(OnlineMixin):
             self.fields.focus = None
         for button in self.active_buttons():
             if button.rect.collidepoint(pos):
-                self.press(button)
+                if not self.card_blocks():
+                    self.press(button)
                 return
         if self.scene != "play" or self.paused:
             return
-        m = self.match
         if math.dist(pos, (300, 50)) < 28:
             self.paused, self.focus = True, 0
-        elif m.phase == "over" and m.mode != "online":
-            self.next_round()
         elif pad_at(pos):
             self.steer(pad_at(pos))
         elif BOARD.inflate(40, 40).collidepoint(pos):
@@ -514,6 +526,8 @@ class App(OnlineMixin):
             elif key in (pg.K_DOWN, pg.K_RIGHT, pg.K_TAB):
                 self.focus = (self.focus + 1) % len(buttons)
                 self.sounds.play("hover")
+            elif key in OK_KEYS and self.card_blocks():
+                pass
             elif key in OK_KEYS:
                 self.press(buttons[min(self.focus, len(buttons) - 1)])
             elif key == pg.K_ESCAPE:
@@ -528,11 +542,8 @@ class App(OnlineMixin):
             return
         if self.scene != "play":
             return
-        m = self.match
         if key in (pg.K_ESCAPE, pg.K_p):
             self.paused, self.focus = True, 0
-        elif m.phase == "over" and key in OK_KEYS and m.mode != "online":
-            self.next_round()
         elif key in ARROWS:
             self.steer(ARROWS[key])
 
@@ -551,9 +562,11 @@ class App(OnlineMixin):
             self.draw_online_page()
         else:
             self.draw_page()
-        arrow = self.no_arrow if self.scene == "campaign" else self.arrow   # two columns: no room beside them
+        small = self.scene == "campaign" or self.end_card()               # no room beside these buttons
+        arrow = self.no_arrow if small else self.arrow
         for k, button in enumerate(self.active_buttons()):
             button.draw(c, k == self.focus, arrow)
+        self.veil_buttons()
         if self.scene == "campaign":
             self.draw_level_marks()
         for x, y, _, _, life in self.burst:
@@ -642,6 +655,7 @@ class App(OnlineMixin):
             self.draw_online_footer()
         else:
             self.draw_footer()
+        self.draw_end_card()
         if self.paused:
             self.canvas.blit(self.dim, (0, 0))
             self.blit_text("paused", 72, (300, 230), kind="title")
@@ -777,40 +791,24 @@ class App(OnlineMixin):
                 pg.draw.line(c, PEN, (rect.left, rect.centery), (rect.right, rect.centery), 2)
             self.blit_text(sub, 18, (cx, 154), PENCIL)
 
-    def draw_banner(self, big, small, note=""):
-        box = pg.Rect(0, 0, 440, 150 if note else 120)
+    def draw_banner(self, words):
+        """The result on the board, until the card slides over it."""
+        box = pg.Rect(0, 0, 440, 84)
         box.center = BOARD.center
         pg.draw.rect(self.canvas, PAPER, box)
         pg.draw.rect(self.canvas, PEN, box, 4)
-        self.blit_text(big, 52, (300, box.top + 42), PEN, "title")
-        self.blit_text(small, 22, (300, box.top + 88), PENCIL)
-        if note:
-            self.blit_text(note, 20, (300, box.top + 120), PEN)
+        self.blit_text(words, 52, box.center, PEN, "title")
 
     def draw_footer(self):
         m = self.match
-        if m.phase == "over" and m.mode == "practice":
-            self.draw_banner(m.banner, "", m.hint)
-        elif m.phase == "over" and m.mode == "solo":
-            self.draw_banner(m.banner, "", m.hint)
-            if m.run.done == "clear":
-                got = m.run.stars()
-                for i in range(3):
-                    star(self.canvas, (300 + (i - 1) * 40, BOARD.centery + 12), 15, PEN, filled=i < got)
-        elif m.phase == "over":
-            self.draw_banner(m.banner, m.hint or "tap or press Enter for the next round")
+        if m.phase == "over":
+            if not m.end.visible:
+                self.draw_banner(m.banner)
         elif m.phase == "play" and not m.state["snakes"]["1"]["alive"]:
             self.blit_text("you crashed: watching the rest", 22, (300, BOARD.bottom - 20), PEN)
 
 
 ORDER = [str(k + 1) for k in range(len(campaign.LEVELS))]   # campaign levels as the save file names them
-
-
-def star(surf, center, radius, color, filled=True):
-    x, y = center
-    pts = [(x + math.sin(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45),
-            y - math.cos(k * math.pi / 5) * (radius if k % 2 == 0 else radius * 0.45)) for k in range(10)]
-    pg.draw.polygon(surf, color, pts, 0 if filled else 2)
 
 
 def vibrate(ms):

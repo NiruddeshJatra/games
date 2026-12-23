@@ -125,7 +125,8 @@ class RoundCard:
 
 
 class CardHost:
-    """What the four apps share: `match.end` is the card (or None), and it guards its buttons."""
+    """What the four apps share: `match.end` is the card (or None), and it guards its buttons.
+    Each app sets CARD_BUTTON (its Button class) and CARD_COLOR (what its card is made of)."""
 
     def end_card(self):
         return self.match.end if self.scene == "play" and self.match and not self.paused else None
@@ -138,6 +139,37 @@ class CardHost:
         """True while a tap or key must not press the card's buttons yet."""
         card = self.end_card()
         return bool(card) and not card.ready
+
+    def make_card(self, title, tone, items, **kw):
+        """Put the card up; items are its buttons as (label, action)."""
+        card = RoundCard(title, tone, buttons=len(items), **kw)
+        card.buttons = [self.CARD_BUTTON(label, spot, action, size=size, seed=111 + k)
+                        for k, ((label, action), (spot, size)) in enumerate(zip(items, card.slots))]
+        self.match.end, self.focus = card, 0
+        return card
+
+    def match_items(self, lost_to_a_person=False):
+        """The buttons after an online match."""
+        items = [("rematch", self.rematch), ("new game", self.new_opponent), ("menu", self.quit_match)]
+        if lost_to_a_person:
+            items.insert(1, ("revenge", self.revenge))
+        return items
+
+    def veil_buttons(self):
+        """The card's buttons look asleep until they work."""
+        card = self.end_card()
+        if card and card.settled and not card.ready:
+            for b in card.buttons:
+                veil = pg.Surface((b.rect.width + 8, b.rect.height + 8), pg.SRCALPHA)
+                veil.fill((*self.CARD_COLOR, 170))
+                self.canvas.blit(veil, b.rect.move(-4, -4))
+
+    def draw_pips(self):
+        """One mark per round, in the winner's colour."""
+        card = self.match.end
+        for k, color in enumerate(card.pips):
+            x = 300 + (k - (len(card.pips) - 1) / 2) * 26
+            pg.draw.circle(self.canvas, color, (round(x), card.pips_y + card.offset), 8)
 
     def write_card(self, text, colors, kinds):
         """The card's words. text(words, size, color, kind) -> surface; a colour and a font per role."""
@@ -153,6 +185,8 @@ class CardHost:
     def press_next(self):
         """"next round", online: tell the server; it starts the round once everyone still in is ready."""
         m = self.match
+        if self.request:                                # something else is on its way: press again
+            return
         m.end.pressed = True
         if m.view.get("starts_ms") is not None:
             self.send("games_ready", self.got_ready, p_token=self.token(), p_match=m.id)
@@ -228,3 +262,10 @@ def rematch_words(view, names, note=""):
         return (f"{names[asked[0]['seat']]} wants a rematch!" if len(people) == 2
                 else f"{len(asked)} of {len(people)} want a rematch!")
     return note
+
+
+def match_lines(reason, hint, cheers, most=3):
+    """The small print of a match card: how it ended and the rating, then the good news."""
+    if len(cheers) > most:
+        cheers = cheers[:most - 1] + [f"and {len(cheers) - most + 1} more"]
+    return ["  ·  ".join(x for x in (reason, hint) if x)] * bool(reason or hint) + cheers

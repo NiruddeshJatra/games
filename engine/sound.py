@@ -50,7 +50,7 @@ class Mixer:
         for bus, level in DEFAULTS.items():
             self.volumes.setdefault(bus, level)
         self.rng = rng or random.Random()
-        self.enabled = enabled
+        self.enabled, self.music_on = enabled, True
         self._playing = {}            # effect name: [Channel, ...], oldest first
         self._bed, self._level, self._channel = None, {}, {}
         self._duck, self._duck_hold = 1.0, 0.0
@@ -131,7 +131,7 @@ class Mixer:
 
     def _apply(self):
         v = self.volumes
-        base = v["master"] * v["music"] * self._duck * (1 if self.enabled else 0)
+        base = v["master"] * v["music"] * self._duck * (1 if self.enabled and self.music_on else 0)
         for name, channel in self._channel.items():
             channel.set_volume(base * self._level[name])
 

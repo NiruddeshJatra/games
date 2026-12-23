@@ -110,7 +110,7 @@ def test_vault_card(app):  # noqa: F811
         assert app.match is m
         wait(app, 0.2)
         app.key(pg.K_RETURN)
-        assert app.match is not m and app.sounds._bed is None
+        assert app.match is not m and app.sounds._bed == "play"
 
 
 # ---------------------------------------------------------------- online

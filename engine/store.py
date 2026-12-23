@@ -15,7 +15,7 @@ MAX_STARS = 3
 
 
 def defaults(levels):
-    return {"sound": True, "volumes": dict(VOLUMES), "streak": 0, "best_streak": 0,
+    return {"sound": True, "music": True, "volumes": dict(VOLUMES), "streak": 0, "best_streak": 0,
             "record": {level: dict.fromkeys(OUTCOMES, 0) for level in levels},
             "stars": {},                     # best stars (1-3) per cleared level of a game's campaign
             "options": {}}                   # a game's own settings and bests: text, yes/no or counts
@@ -35,8 +35,9 @@ def _merge(saved, levels):
     data = defaults(levels)
     if not isinstance(saved, dict):
         return data
-    if isinstance(saved.get("sound"), bool):
-        data["sound"] = saved["sound"]
+    for switch in ("sound", "music"):
+        if isinstance(saved.get(switch), bool):
+            data[switch] = saved[switch]
     volumes = saved.get("volumes")
     if isinstance(volumes, dict):
         for bus in VOLUMES:

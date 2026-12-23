@@ -104,3 +104,14 @@ def test_game_options_survive_a_save_and_damaged_ones_are_dropped(tmp_path):
     assert store.load("k", LEVELS, str(path))["options"] == {"speed": "fast", "best": 12, "wrap": True}
     path.write_text(json.dumps({"options": {"speed": "slow", "best": -3, "x": [1], "y": None, "z": 1.5}}))
     assert store.load("k", LEVELS, str(path))["options"] == {"speed": "slow"}
+
+
+def test_music_switch_is_saved_and_starts_on(tmp_path):
+    path = tmp_path / "save.json"
+    path.write_text(json.dumps({"sound": False}))             # a save from before there was music
+    data = load(path)
+    assert data["music"] is True and data["sound"] is False
+    path.write_text(json.dumps({"music": False}))
+    assert load(path)["music"] is False
+    path.write_text(json.dumps({"music": "loud"}))
+    assert load(path)["music"] is True

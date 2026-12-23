@@ -93,7 +93,7 @@ on the end screen.
 - `engine/sound.py` already plays and fades music loops, but no game has any yet.
   Files go in each game's `sounds/music/`. The sound switch in every menu mutes them.
 - Eight files, at most 200 KB each, so at most 400 KB more to download per game.
-- Written as notes and played by small synths in `_tools/end_music.py`, so they are
+- Written as notes and played by small synths in `_tools/music.py`, so they are
   free and need no licence. Campaign levels (school, notebook, vault, Snake's
   levels) end with them too.
 

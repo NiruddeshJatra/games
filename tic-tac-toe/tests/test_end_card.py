@@ -228,4 +228,4 @@ def test_match_card_totals_marks_and_xp(app, monkeypatch):
     assert [b.label for b in card.buttons] == ["rematch", "new game", "menu"]
     wait(app, 2.5)
     app.quit_match()
-    assert beds[-1] is None
+    assert beds[-1] == "menu"

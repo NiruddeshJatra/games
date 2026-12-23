@@ -84,6 +84,7 @@ class App(OnlineMixin, EndCardMixin):
         self.base = look.background()
         self.data = store.load()
         self.sounds = Mixer.create(Path(__file__).parent / "sounds", self.data["volumes"], self.data["sound"])
+        self.sounds.music_on = self.data["music"]
         self.hovering = False
         self.rng = random.Random()
         self.running, self.paused = True, False
@@ -127,7 +128,7 @@ class App(OnlineMixin, EndCardMixin):
             self.fields = None
         self.message = ""
         if scene != "play":
-            self.sounds.music(None)
+            self.sounds.music("menu")
         back = Button("back", (300, 700), lambda: self.go("menu"), size=(200, 52), seed=9)
         if scene in ONLINE_SCENES:
             self.buttons = self.online_buttons(scene)
@@ -158,9 +159,10 @@ class App(OnlineMixin, EndCardMixin):
                                            size=(400, 86), sub=about, seed=k + 11))
             self.buttons.append(back)
         elif scene == "settings":
-            self.buttons = [Button(self._sound_label(), (300, 260), self.toggle_sound, seed=31),
-                            Button(f"speed: {self.speed()}", (300, 340), self.cycle_speed, seed=33),
-                            Button("reset my record", (300, 420), self.reset_record, seed=32), back]
+            self.buttons = [Button(self._sound_label(), (300, 230), self.toggle_sound, seed=31),
+                            Button(self._music_label(), (300, 305), self.toggle_music, seed=34),
+                            Button(f"speed: {self.speed()}", (300, 380), self.cycle_speed, seed=33),
+                            Button("reset my record", (300, 455), self.reset_record, seed=32), back]
         elif scene in ("howto", "credits"):
             self.buttons = [back]
         else:
@@ -225,7 +227,7 @@ class App(OnlineMixin, EndCardMixin):
         names = list(SPEEDS)
         self.data["options"]["speed"] = names[(names.index(self.speed()) + 1) % len(names)]
         store.save(self.data)
-        self.buttons[1].label = f"speed: {self.speed()}"
+        self.buttons[2].label = f"speed: {self.speed()}"
 
     def toggle_sound(self):
         self.data["sound"] = self.sounds.enabled = not self.data["sound"]
@@ -233,24 +235,32 @@ class App(OnlineMixin, EndCardMixin):
         store.save(self.data)
         self.buttons[0].label = self._sound_label()
 
+    def _music_label(self):
+        return f"music: {'on' if self.data['music'] else 'off'}"
+
+    def toggle_music(self):
+        self.data["music"] = self.sounds.music_on = not self.data["music"]
+        store.save(self.data)
+        self.buttons[1].label = self._music_label()
+
     def reset_record(self):
         if not self.confirm_reset:
             self.confirm_reset = True
-            self.buttons[2].label = "tap again to erase it"
+            self.buttons[3].label = "tap again to erase it"
             return
-        sound, speed = self.data["sound"], self.speed()
+        sound, music, speed = self.data["sound"], self.data["music"], self.speed()
         self.data = store.defaults()
-        self.data["sound"] = sound
+        self.data["sound"], self.data["music"] = sound, music
         self.data["options"]["speed"] = speed
         store.save(self.data)
         self.confirm_reset = False
-        self.buttons[2].label = "record erased"
+        self.buttons[3].label = "record erased"
 
     # ---------------------------------------------------------- a match
 
     def begin_round(self):
         m = self.match
-        self.sounds.music(None)
+        self.sounds.music("play")
         if m.mode == "solo":
             m.run = campaign.Run(m.level, self.rng)
             m.state = m.run.state
@@ -604,7 +614,7 @@ class App(OnlineMixin, EndCardMixin):
             self.blit_text("settings", 60, (300, 130), kind="title")
             best = self.data["best_streak"]
             if best:
-                self.blit_text(f"best win streak: {best}", 22, (300, 470), PENCIL)
+                self.blit_text(f"best win streak: {best}", 22, (300, 530), PENCIL)
         elif scene == "howto":
             self.blit_text("how to play", 56, (300, 84), kind="title")
             y = 146

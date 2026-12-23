@@ -25,6 +25,8 @@ class EndCardMixin(rc.CardHost):
     CARD_BUTTON, CARD_COLOR = Button, look.mix(PAPER, STEEL, 0.35)
 
     def card_stats(self, rounds, winner, winners):
+        if self.match.duel:
+            return self.duel_stats(rounds, winner, winners)
         me = str(self.match.you)
         rounds = [r for r in rounds if r]
         if not rounds:
